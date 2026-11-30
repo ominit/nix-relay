@@ -4,6 +4,7 @@
     cacheSecretKey = pkgs.writeText "cache-key" "cache.example.com-1:9FhO0w+7HjZrhvmzT1VlAZw4OSAlFGTgC24Seg3tmPl4gZBdwZClzTTHr9cVzJpwsRSYLTu7hEAQe3ljy92CWg==";
 
     common = {lib, ...}: {
+      imports = [self.nixosModules.default];
       nix.enable = true;
       nix.settings = {
         experimental-features = ["nix-command" "flakes"];
@@ -13,14 +14,12 @@
       };
       networking.firewall.enable = false;
       virtualisation.memorySize = 1024;
+      services.nix-relay.relay = "ws://cachehost:7375";
     };
 
     worker = {
-      imports = [common self.nixosModules.default];
-      services.nix-relay.worker = {
-        enable = true;
-        relay = "ws://cachehost:7375";
-      };
+      imports = [common];
+      services.nix-relay.worker.enable = true;
     };
   in {
     checks.vm = pkgs.testers.runNixOSTest {
@@ -28,7 +27,6 @@
       nodes = {
         cachehost = {
           imports = [worker];
-          services.nix-relay.worker.cacheHost = true;
           services.nix-relay.server = {
             enable = true;
             cacheUrl = "http://cachehost:5000";
@@ -45,11 +43,8 @@
         };
 
         client = {
-          imports = [common self.nixosModules.default];
-          programs.nixr = {
-            enable = true;
-            settings.relay = "ws://cachehost:7375";
-          };
+          imports = [common];
+          services.nix-relay.nixr.enable = true;
           environment.systemPackages = [pkgs.git];
         };
       };
