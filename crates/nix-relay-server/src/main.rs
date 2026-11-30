@@ -18,6 +18,7 @@ use axum::{
 };
 use clap::Parser;
 use color_eyre::eyre::{Result, WrapErr};
+use nix_relay_protocol::hostname;
 use tokio::sync::mpsc;
 use tracing_subscriber::EnvFilter;
 
@@ -59,7 +60,14 @@ async fn main() -> Result<()> {
 
     let ids = Arc::new(AtomicU64::new(1));
     let (events, rx) = mpsc::channel(1024);
-    tokio::spawn(Relay::new(args.cache_url, ids.clone()).run(rx));
+    tokio::spawn(
+        Relay::new(
+            args.cache_url,
+            hostname().wrap_err("reading the hostname")?,
+            ids.clone(),
+        )
+        .run(rx),
+    );
 
     let state = AppState { events, ids };
     let app = Router::new()

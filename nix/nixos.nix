@@ -89,14 +89,11 @@
             after = ["network-online.target"];
             path = [config.nix.package];
             serviceConfig = {
-              ExecStart = utils.escapeSystemdExecArgs (
-                [
-                  (lib.getExe' cfg.worker.package "nix-relay-worker")
-                  "--relay"
-                  cfg.relay
-                ]
-                ++ lib.optional cfg.server.enable "--cache-host"
-              );
+              ExecStart = utils.escapeSystemdExecArgs [
+                (lib.getExe' cfg.worker.package "nix-relay-worker")
+                "--relay"
+                cfg.relay
+              ];
               Restart = "always";
               RestartSec = 5;
             };

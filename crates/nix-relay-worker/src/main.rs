@@ -9,7 +9,7 @@ use std::{io::IsTerminal, path::PathBuf, time::Duration};
 
 use clap::Parser;
 use color_eyre::eyre::{Result, WrapErr};
-use nix_relay_protocol::WorkerInfo;
+use nix_relay_protocol::{WorkerInfo, hostname};
 use tracing_subscriber::EnvFilter;
 
 use crate::session::Settings;
@@ -22,8 +22,6 @@ use crate::session::Settings;
 struct Args {
     #[arg(long)]
     relay: String,
-    #[arg(long)]
-    cache_host: bool,
     #[arg(long)]
     gc_roots: Option<PathBuf>,
 }
@@ -38,7 +36,7 @@ async fn main() -> Result<()> {
         .init();
     let args = Args::parse();
 
-    let name = hostname()?;
+    let name = hostname().wrap_err("reading the hostname")?;
     let settings = Settings {
         relay: args.relay,
         gc_roots: args
@@ -53,7 +51,6 @@ async fn main() -> Result<()> {
                 .map(str::to_owned)
                 .collect(),
             jobs: default_jobs().await,
-            cache_host: args.cache_host,
         },
     };
 
@@ -71,13 +68,6 @@ async fn main() -> Result<()> {
         tokio::time::sleep(backoff).await;
         backoff = (backoff * 2).min(Duration::from_secs(30));
     }
-}
-
-fn hostname() -> Result<String> {
-    Ok(std::fs::read_to_string("/proc/sys/kernel/hostname")
-        .wrap_err("reading the hostname")?
-        .trim()
-        .to_owned())
 }
 
 async fn systems() -> Result<Vec<String>> {

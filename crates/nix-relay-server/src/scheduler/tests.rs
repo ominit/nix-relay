@@ -2,13 +2,12 @@ use super::*;
 
 const CACHE: &str = "http://cache";
 
-fn info(name: &str, cache_host: bool, jobs: usize) -> WorkerInfo {
+fn info(name: &str, jobs: usize) -> WorkerInfo {
     WorkerInfo {
         name: name.to_owned(),
         systems: vec!["x86_64-linux".to_owned()],
         features: vec!["big-parallel".to_owned()],
         jobs,
-        cache_host,
     }
 }
 
@@ -79,16 +78,16 @@ fn evaluating(s: &mut Scheduler, build: BuildId) -> WorkerId {
 
 #[test]
 fn evaluation_waits_for_a_worker_and_prefers_the_cache_host() {
-    let mut s = Scheduler::new(CACHE.to_owned());
+    let mut s = Scheduler::new(CACHE.to_owned(), "cache".to_owned());
     let actions = s.submit(1, request());
     assert!(actions.is_empty());
-    s.add_worker(10, info("w1", false, 1));
+    s.add_worker(10, info("w1", 1));
     assert_eq!(s.eval_worker(1), Some(10));
 
     s.submit(2, request());
     s.remove_worker(10);
-    s.add_worker(11, info("w2", false, 1));
-    s.add_worker(12, info("cache", true, 1));
+    s.add_worker(11, info("w2", 1));
+    s.add_worker(12, info("cache", 1));
     s.submit(3, request());
     assert_eq!(s.eval_worker(1), Some(11));
     assert_eq!(s.eval_worker(3), Some(12));
@@ -96,8 +95,8 @@ fn evaluation_waits_for_a_worker_and_prefers_the_cache_host() {
 
 #[test]
 fn a_chain_builds_in_dependency_order_and_finishes() {
-    let mut s = Scheduler::new(CACHE.to_owned());
-    s.add_worker(1, info("w", true, 4));
+    let mut s = Scheduler::new(CACHE.to_owned(), "cache".to_owned());
+    s.add_worker(1, info("cache", 4));
     let w = evaluating(&mut s, 7);
 
     let actions = s.evaluated(w, 7, planned(vec![drv("b", &["a"]), drv("a", &[])]));
@@ -119,8 +118,8 @@ fn a_chain_builds_in_dependency_order_and_finishes() {
 
 #[test]
 fn an_empty_plan_finishes_at_once() {
-    let mut s = Scheduler::new(CACHE.to_owned());
-    s.add_worker(1, info("w", true, 1));
+    let mut s = Scheduler::new(CACHE.to_owned(), "cache".to_owned());
+    s.add_worker(1, info("cache", 1));
     let w = evaluating(&mut s, 1);
     let actions = s.evaluated(w, 1, planned(Vec::new()));
     assert_eq!(
@@ -134,9 +133,9 @@ fn an_empty_plan_finishes_at_once() {
 
 #[test]
 fn independent_derivations_spread_over_free_slots() {
-    let mut s = Scheduler::new(CACHE.to_owned());
-    s.add_worker(1, info("w1", true, 1));
-    s.add_worker(2, info("w2", false, 1));
+    let mut s = Scheduler::new(CACHE.to_owned(), "cache".to_owned());
+    s.add_worker(1, info("cache", 1));
+    s.add_worker(2, info("w2", 1));
     let w = evaluating(&mut s, 1);
     let actions = s.evaluated(
         w,
@@ -158,9 +157,9 @@ fn independent_derivations_spread_over_free_slots() {
 
 #[test]
 fn a_derivation_goes_to_the_worker_that_built_its_inputs() {
-    let mut s = Scheduler::new(CACHE.to_owned());
-    s.add_worker(1, info("w1", true, 1));
-    s.add_worker(2, info("w2", false, 1));
+    let mut s = Scheduler::new(CACHE.to_owned(), "cache".to_owned());
+    s.add_worker(1, info("cache", 1));
+    s.add_worker(2, info("w2", 1));
     let w = evaluating(&mut s, 1);
     let actions = s.evaluated(
         w,
@@ -176,9 +175,9 @@ fn a_derivation_goes_to_the_worker_that_built_its_inputs() {
 
 #[test]
 fn prefer_local_derivations_wait_for_the_cache_host() {
-    let mut s = Scheduler::new(CACHE.to_owned());
-    s.add_worker(1, info("cache", true, 1));
-    s.add_worker(2, info("w2", false, 4));
+    let mut s = Scheduler::new(CACHE.to_owned(), "cache".to_owned());
+    s.add_worker(1, info("cache", 1));
+    s.add_worker(2, info("w2", 4));
     let w = evaluating(&mut s, 1);
     let mut small = drv("small", &[]);
     small.prefer_local = true;
@@ -193,8 +192,8 @@ fn prefer_local_derivations_wait_for_the_cache_host() {
 
 #[test]
 fn derivations_only_go_to_workers_with_the_right_system_and_features() {
-    let mut s = Scheduler::new(CACHE.to_owned());
-    s.add_worker(1, info("w", true, 4));
+    let mut s = Scheduler::new(CACHE.to_owned(), "cache".to_owned());
+    s.add_worker(1, info("cache", 4));
     let w = evaluating(&mut s, 1);
     let mut darwin = drv("darwin", &[]);
     darwin.system = "aarch64-darwin".to_owned();
@@ -212,21 +211,21 @@ fn derivations_only_go_to_workers_with_the_right_system_and_features() {
 
 #[test]
 fn a_disconnected_worker_hands_its_jobs_to_another() {
-    let mut s = Scheduler::new(CACHE.to_owned());
-    s.add_worker(1, info("w1", true, 1));
+    let mut s = Scheduler::new(CACHE.to_owned(), "cache".to_owned());
+    s.add_worker(1, info("cache", 1));
     let w = evaluating(&mut s, 1);
     s.evaluated(w, 1, planned(vec![drv("a", &[])]));
 
-    s.add_worker(2, info("w2", false, 1));
+    s.add_worker(2, info("w2", 1));
     let actions = s.remove_worker(1);
     assert_eq!(jobs(&actions), vec![(2, path("a"))]);
 }
 
 #[test]
 fn a_worker_lost_during_evaluation_requeues_the_evaluation() {
-    let mut s = Scheduler::new(CACHE.to_owned());
-    s.add_worker(1, info("w1", true, 1));
-    s.add_worker(2, info("w2", false, 1));
+    let mut s = Scheduler::new(CACHE.to_owned(), "cache".to_owned());
+    s.add_worker(1, info("cache", 1));
+    s.add_worker(2, info("w2", 1));
     evaluating(&mut s, 1);
     s.remove_worker(1);
     assert_eq!(s.eval_worker(1), Some(2));
@@ -235,8 +234,8 @@ fn a_worker_lost_during_evaluation_requeues_the_evaluation() {
 
 #[test]
 fn a_failure_fails_every_build_that_needs_it() {
-    let mut s = Scheduler::new(CACHE.to_owned());
-    s.add_worker(1, info("w", true, 4));
+    let mut s = Scheduler::new(CACHE.to_owned(), "cache".to_owned());
+    s.add_worker(1, info("cache", 4));
     let w = evaluating(&mut s, 1);
     s.evaluated(w, 1, planned(vec![drv("a", &[]), drv("b", &["a"])]));
     let w = evaluating(&mut s, 2);
@@ -262,8 +261,8 @@ fn a_failure_fails_every_build_that_needs_it() {
 
 #[test]
 fn builds_share_derivations_instead_of_building_them_twice() {
-    let mut s = Scheduler::new(CACHE.to_owned());
-    s.add_worker(1, info("w", true, 4));
+    let mut s = Scheduler::new(CACHE.to_owned(), "cache".to_owned());
+    s.add_worker(1, info("cache", 4));
     let w = evaluating(&mut s, 1);
     let first = s.evaluated(w, 1, planned(vec![drv("a", &[])]));
     let w = evaluating(&mut s, 2);
@@ -278,8 +277,8 @@ fn builds_share_derivations_instead_of_building_them_twice() {
 
 #[test]
 fn a_cancelled_build_releases_dependents_that_another_build_planned_without_it() {
-    let mut s = Scheduler::new(CACHE.to_owned());
-    s.add_worker(1, info("w", true, 2));
+    let mut s = Scheduler::new(CACHE.to_owned(), "cache".to_owned());
+    s.add_worker(1, info("cache", 2));
     let w = evaluating(&mut s, 1);
     s.evaluated(w, 1, planned(vec![drv("a", &[]), drv("b", &["a"])]));
     let w = evaluating(&mut s, 2);
@@ -290,8 +289,8 @@ fn a_cancelled_build_releases_dependents_that_another_build_planned_without_it()
 
 #[test]
 fn results_from_unknown_derivations_free_the_slot() {
-    let mut s = Scheduler::new(CACHE.to_owned());
-    s.add_worker(1, info("w", true, 1));
+    let mut s = Scheduler::new(CACHE.to_owned(), "cache".to_owned());
+    s.add_worker(1, info("cache", 1));
     let w = evaluating(&mut s, 1);
     s.evaluated(w, 1, planned(vec![drv("a", &[]), drv("b", &[])]));
     s.client_gone(1);
@@ -304,8 +303,8 @@ fn results_from_unknown_derivations_free_the_slot() {
 
 #[test]
 fn a_client_leaving_during_evaluation_ends_its_upload_and_releases_roots() {
-    let mut s = Scheduler::new(CACHE.to_owned());
-    s.add_worker(1, info("w", true, 1));
+    let mut s = Scheduler::new(CACHE.to_owned(), "cache".to_owned());
+    s.add_worker(1, info("cache", 1));
     let w = evaluating(&mut s, 5);
     let actions = s.client_gone(5);
     assert_eq!(
@@ -331,9 +330,9 @@ fn protects(actions: &[Action]) -> Vec<(WorkerId, BuildId, Vec<String>)> {
 
 #[test]
 fn the_cache_host_roots_a_plan_until_the_client_leaves() {
-    let mut s = Scheduler::new(CACHE.to_owned());
-    s.add_worker(1, info("host", true, 1));
-    s.add_worker(2, info("builder", false, 1));
+    let mut s = Scheduler::new(CACHE.to_owned(), "cache".to_owned());
+    s.add_worker(1, info("cache", 1));
+    s.add_worker(2, info("builder", 1));
     let w = evaluating(&mut s, 7);
     let actions = s.evaluated(w, 7, planned(vec![drv("a", &[]), drv("b", &["a"])]));
     let expected = vec![
@@ -364,15 +363,15 @@ fn the_cache_host_roots_a_plan_until_the_client_leaves() {
 
 #[test]
 fn a_reconnecting_cache_host_gets_the_roots_again() {
-    let mut s = Scheduler::new(CACHE.to_owned());
-    s.add_worker(1, info("host", true, 1));
+    let mut s = Scheduler::new(CACHE.to_owned(), "cache".to_owned());
+    s.add_worker(1, info("cache", 1));
     let w = evaluating(&mut s, 3);
     s.evaluated(w, 3, planned(vec![drv("a", &[])]));
     s.remove_worker(1);
-    let actions = s.add_worker(2, info("host", true, 1));
+    let actions = s.add_worker(2, info("cache", 1));
     let protected = protects(&actions);
     assert_eq!(protected.len(), 1);
     assert_eq!(protected[0].0, 2);
     assert_eq!(protected[0].1, 3);
-    assert!(protects(&s.add_worker(4, info("builder", false, 1))).is_empty());
+    assert!(protects(&s.add_worker(4, info("builder", 1))).is_empty());
 }

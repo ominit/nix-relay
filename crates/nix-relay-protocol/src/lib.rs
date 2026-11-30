@@ -60,7 +60,6 @@ pub struct WorkerInfo {
     pub systems: Vec<String>,
     pub features: Vec<String>,
     pub jobs: usize,
-    pub cache_host: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -112,6 +111,7 @@ pub enum WorkerMessage {
 pub enum RelayMessage {
     Welcome {
         cache_url: String,
+        cache_host: bool,
     },
     Eval {
         build: BuildId,
@@ -193,6 +193,12 @@ pub fn encode_frame(id: u64, data: &[u8]) -> Vec<u8> {
 pub fn decode_frame(frame: &[u8]) -> Option<(u64, &[u8])> {
     let (id, data) = frame.split_first_chunk::<8>()?;
     Some((u64::from_be_bytes(*id), data))
+}
+
+pub fn hostname() -> std::io::Result<String> {
+    Ok(std::fs::read_to_string("/proc/sys/kernel/hostname")?
+        .trim()
+        .to_owned())
 }
 
 pub fn store_path_name(path: &str) -> &str {

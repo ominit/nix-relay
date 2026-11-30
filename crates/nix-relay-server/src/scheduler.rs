@@ -15,6 +15,7 @@ pub enum Action {
 
 struct Worker {
     info: WorkerInfo,
+    cache_host: bool,
     running: HashSet<DrvPath>,
 }
 
@@ -62,6 +63,7 @@ struct Build {
 
 pub struct Scheduler {
     cache_url: String,
+    cache_host: String,
     workers: BTreeMap<WorkerId, Worker>,
     builds: BTreeMap<BuildId, Build>,
     protected: BTreeMap<BuildId, Vec<StorePath>>,
@@ -70,9 +72,10 @@ pub struct Scheduler {
 }
 
 impl Scheduler {
-    pub fn new(cache_url: String) -> Self {
+    pub fn new(cache_url: String, cache_host: String) -> Self {
         Self {
             cache_url,
+            cache_host,
             workers: BTreeMap::new(),
             builds: BTreeMap::new(),
             protected: BTreeMap::new(),
@@ -88,9 +91,14 @@ impl Scheduler {
         }
     }
 
+    pub fn is_cache_host(&self, name: &str) -> bool {
+        name == self.cache_host
+    }
+
     pub fn add_worker(&mut self, id: WorkerId, info: WorkerInfo) -> Vec<Action> {
         let mut actions = Vec::new();
-        if info.cache_host {
+        let cache_host = self.is_cache_host(&info.name);
+        if cache_host {
             for (&build, paths) in &self.protected {
                 actions.push(Action::Worker(
                     id,
@@ -105,6 +113,7 @@ impl Scheduler {
             id,
             Worker {
                 info,
+                cache_host,
                 running: HashSet::new(),
             },
         );
@@ -222,7 +231,7 @@ impl Scheduler {
     fn cache_hosts(&self) -> BTreeSet<WorkerId> {
         self.workers
             .iter()
-            .filter(|(_, w)| w.info.cache_host)
+            .filter(|(_, w)| w.cache_host)
             .map(|(&id, _)| id)
             .collect()
     }
@@ -468,7 +477,7 @@ impl Scheduler {
         let Some(worker) = self
             .workers
             .iter()
-            .find(|(_, w)| w.info.cache_host)
+            .find(|(_, w)| w.cache_host)
             .or_else(|| self.workers.iter().next())
             .map(|(&id, _)| id)
         else {
@@ -547,11 +556,11 @@ impl Scheduler {
             && self
                 .workers
                 .values()
-                .any(|w| w.info.cache_host && w.can_build(&node.spec));
+                .any(|w| w.cache_host && w.can_build(&node.spec));
         self.workers
             .iter()
             .filter(|(_, w)| w.can_build(&node.spec) && w.has_slot())
-            .filter(|(_, w)| !local_only || w.info.cache_host)
+            .filter(|(_, w)| !local_only || w.cache_host)
             .max_by_key(|&(&id, w)| {
                 let locality = node
                     .spec

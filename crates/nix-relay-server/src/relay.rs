@@ -86,9 +86,9 @@ pub struct Relay {
 }
 
 impl Relay {
-    pub fn new(cache_url: String, ids: Arc<AtomicU64>) -> Self {
+    pub fn new(cache_url: String, cache_host: String, ids: Arc<AtomicU64>) -> Self {
         Self {
-            scheduler: Scheduler::new(cache_url.clone()),
+            scheduler: Scheduler::new(cache_url.clone(), cache_host),
             cache_url,
             ids,
             workers: HashMap::new(),
@@ -108,9 +108,11 @@ impl Relay {
     async fn handle(&mut self, event: Event) -> Vec<Action> {
         match event {
             Event::WorkerJoined { id, info, tx } => {
-                tracing::info!(worker = %info.name, jobs = info.jobs, cache_host = info.cache_host, "worker joined");
+                let cache_host = self.scheduler.is_cache_host(&info.name);
+                tracing::info!(worker = %info.name, jobs = info.jobs, cache_host, "worker joined");
                 let welcome = RelayMessage::Welcome {
                     cache_url: self.cache_url.clone(),
+                    cache_host,
                 };
                 send(&tx, &welcome).await;
                 self.workers.insert(
@@ -118,7 +120,7 @@ impl Relay {
                     Connected {
                         name: info.name.clone(),
                         tx,
-                        cache_host: info.cache_host,
+                        cache_host,
                     },
                 );
                 self.scheduler.add_worker(id, info)

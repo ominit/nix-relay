@@ -44,10 +44,13 @@ pub async fn run(settings: &Settings) -> Result<()> {
     sink.send(Message::Text(serde_json::to_string(&register)?.into()))
         .await?;
 
-    let cache_url = loop {
+    let (cache_url, cache_host) = loop {
         match tokio::time::timeout(IDLE_TIMEOUT, stream.next()).await {
             Ok(Some(Ok(Message::Text(text)))) => match serde_json::from_str(&text)? {
-                RelayMessage::Welcome { cache_url } => break cache_url,
+                RelayMessage::Welcome {
+                    cache_url,
+                    cache_host,
+                } => break (cache_url, cache_host),
                 RelayMessage::Eval { .. }
                 | RelayMessage::UploadDone { .. }
                 | RelayMessage::Build { .. }
@@ -65,7 +68,7 @@ pub async fn run(settings: &Settings) -> Result<()> {
             Err(_) => bail!("relay did not answer the registration"),
         }
     };
-    tracing::info!(%url, %cache_url, "connected to relay");
+    tracing::info!(%url, %cache_url, cache_host, "connected to relay");
 
     let substituters = nix::config("substituters").await.unwrap_or_default();
     let (out, mut outgoing) = mpsc::channel::<Outgoing>(1024);
@@ -73,7 +76,7 @@ pub async fn run(settings: &Settings) -> Result<()> {
         out: Outbox::new(out),
         planner: Planner::new(cache_urls(&cache_url, &substituters))?,
         cache_url,
-        cache_host: settings.info.cache_host,
+        cache_host,
         roots: Roots::new(settings.gc_roots.clone()),
         pushes: Mutex::new(HashMap::new()),
         next_push: AtomicU64::new(0),
