@@ -29,7 +29,7 @@ use crate::relay::{Event, Relay};
     about = "Relay that hands Nix builds from nixr to connected workers"
 )]
 struct Args {
-    #[arg(long, default_value = "[::]:7375")]
+    #[arg(long, default_value = "[::]:10004")]
     listen: SocketAddr,
     #[arg(long)]
     cache_url: String,

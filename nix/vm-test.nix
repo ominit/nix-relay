@@ -23,7 +23,7 @@
       imports = [common self.nixosModules.worker];
       services.nix-relay.worker = {
         enable = true;
-        relay = "ws://mayohiga:7375";
+        relay = "ws://mayohiga:10004";
       };
     };
   in {
@@ -83,7 +83,7 @@
             "mkdir -p /root/proj /root/.config/nixr",
             "cp ${./tests/flake.nix} /root/proj/flake.nix",
             "echo first > /root/proj/nonce",
-            "printf 'relay = \"ws://mayohiga:7375\"\\n' > /root/.config/nixr/config.toml",
+            "printf 'relay = \"ws://mayohiga:10004\"\\n' > /root/.config/nixr/config.toml",
         )
 
         with subtest("a build spreads over both workers and lands on the client"):

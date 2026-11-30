@@ -18,12 +18,12 @@
         };
         port = lib.mkOption {
           type = lib.types.port;
-          default = 7375;
+          default = 10004;
           description = "Port to listen on.";
         };
         cacheUrl = lib.mkOption {
           type = lib.types.str;
-          example = "http://mayohiga:5000";
+          example = "http://mayohiga:10002";
           description = "HTTP binary cache that serves the cache host's store. Workers and nixr fetch built paths from it.";
         };
         cacheStore = lib.mkOption {
@@ -75,7 +75,7 @@
         };
         relay = lib.mkOption {
           type = lib.types.str;
-          example = "ws://mayohiga:7375";
+          example = "ws://mayohiga:10004";
           description = "WebSocket URL of the relay.";
         };
         cacheHost = lib.mkOption {
