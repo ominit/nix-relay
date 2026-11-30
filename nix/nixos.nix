@@ -98,5 +98,55 @@
         };
       };
     };
+
+    nixr = {
+      config,
+      lib,
+      pkgs,
+      ...
+    }: let
+      cfg = config.programs.nixr;
+      settingsFormat = pkgs.formats.toml {};
+      configFile = settingsFormat.generate "nixr.toml" cfg.settings;
+    in {
+      options.programs.nixr = {
+        enable = lib.mkEnableOption "nixr, the nix-relay client";
+        package = lib.mkOption {
+          type = lib.types.package;
+          default = self.packages.${pkgs.stdenv.hostPlatform.system}.nixr;
+          defaultText = lib.literalExpression "nix-relay.packages.\${system}.nixr";
+          description = "The nixr package to wrap.";
+        };
+        settings = lib.mkOption {
+          type = lib.types.submodule {
+            freeformType = settingsFormat.type;
+            options.relay = lib.mkOption {
+              type = lib.types.str;
+              example = "ws://relay.example.com:7375";
+              description = "WebSocket URL of the relay.";
+            };
+          };
+          description = "Contents of nixr's config.toml. The installed nixr reads it from the Nix store through `--config`.";
+        };
+        finalPackage = lib.mkOption {
+          type = lib.types.package;
+          readOnly = true;
+          description = "nixr wrapped to use the generated config.toml.";
+        };
+      };
+
+      config = lib.mkIf cfg.enable {
+        programs.nixr.finalPackage = pkgs.symlinkJoin {
+          name = "nixr-${cfg.package.version or "wrapped"}";
+          paths = [cfg.package];
+          nativeBuildInputs = [pkgs.makeWrapper];
+          postBuild = ''
+            wrapProgram $out/bin/nixr --add-flags ${lib.escapeShellArg "--config ${configFile}"}
+          '';
+          meta.mainProgram = "nixr";
+        };
+        environment.systemPackages = [cfg.finalPackage];
+      };
+    };
   };
 }

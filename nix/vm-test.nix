@@ -1,9 +1,5 @@
 {self, ...}: {
-  perSystem = {
-    pkgs,
-    self',
-    ...
-  }: let
+  perSystem = {pkgs, ...}: let
     cachePublicKey = "cache.example.com-1:eIGQXcGQpc00x6/XFcyacLEUmC07u4RAEHt5Y8vdglo=";
     cacheSecretKey = pkgs.writeText "cache-key" "cache.example.com-1:9FhO0w+7HjZrhvmzT1VlAZw4OSAlFGTgC24Seg3tmPl4gZBdwZClzTTHr9cVzJpwsRSYLTu7hEAQe3ljy92CWg==";
 
@@ -49,8 +45,12 @@
         };
 
         client = {
-          imports = [common];
-          environment.systemPackages = [self'.packages.nixr pkgs.git];
+          imports = [common self.nixosModules.nixr];
+          programs.nixr = {
+            enable = true;
+            settings.relay = "ws://cachehost:7375";
+          };
+          environment.systemPackages = [pkgs.git];
         };
       };
 
@@ -64,10 +64,9 @@
 
         client.wait_for_unit("multi-user.target")
         client.succeed(
-            "mkdir -p /root/proj /root/.config/nixr",
+            "mkdir -p /root/proj",
             "cp ${./tests/flake.nix} /root/proj/flake.nix",
             "echo first > /root/proj/nonce",
-            "printf 'relay = \"ws://cachehost:7375\"\\n' > /root/.config/nixr/config.toml",
         )
 
         with subtest("a build spreads over both workers and lands on the client"):
