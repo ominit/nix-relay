@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     process::Stdio,
     sync::{
         Mutex,
@@ -15,12 +15,12 @@ use nix_relay_protocol::{
 use serde_json::{Map, Value, json};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    sync::mpsc,
+    sync::{mpsc, oneshot},
 };
 
 use crate::{
     nix::{self, Outbox},
-    plan::{self, Planner},
+    plan::{self, Locator, Planner},
     roots::Roots,
 };
 
@@ -39,6 +39,18 @@ pub struct Context {
     pub roots: Roots,
     pub pushes: Mutex<HashMap<PushId, mpsc::Sender<PushReply>>>,
     pub next_push: AtomicU64,
+    pub locates: Mutex<HashMap<BuildId, oneshot::Sender<Vec<StorePath>>>>,
+}
+
+struct Locate<'a> {
+    ctx: &'a Context,
+    build: BuildId,
+}
+
+impl Locator for Locate<'_> {
+    fn locate(&self, paths: Vec<String>) -> impl Future<Output = Vec<String>> + Send {
+        self.ctx.locate(self.build, paths)
+    }
 }
 
 struct PendingPush<'a> {
@@ -85,6 +97,56 @@ impl Context {
         {
             tracing::debug!(push, "dropped a reply for a push nobody waits on");
         }
+    }
+
+    pub fn located(&self, build: BuildId, paths: Vec<StorePath>) {
+        let tx = self
+            .locates
+            .lock()
+            .ok()
+            .and_then(|mut locates| locates.remove(&build));
+        if let Some(tx) = tx {
+            let _ = tx.send(paths);
+        }
+    }
+
+    async fn locate(&self, build: BuildId, paths: Vec<String>) -> Vec<String> {
+        let (tx, rx) = oneshot::channel();
+        if let Ok(mut locates) = self.locates.lock() {
+            locates.insert(build, tx);
+        }
+        if self
+            .out
+            .send(WorkerMessage::Locate { build, paths })
+            .await
+            .is_err()
+        {
+            return Vec::new();
+        }
+        rx.await.unwrap_or_default()
+    }
+
+    pub async fn have(&self, paths: Vec<String>) -> Vec<String> {
+        match invalid_paths(&paths).await {
+            Ok(invalid) => {
+                let invalid: HashSet<String> = invalid.into_iter().collect();
+                paths
+                    .into_iter()
+                    .filter(|path| !invalid.contains(path))
+                    .collect()
+            }
+            Err(error) => {
+                tracing::warn!(%error, "checking which paths this store has failed");
+                Vec::new()
+            }
+        }
+    }
+
+    pub async fn share(&self, paths: &[String]) -> Option<String> {
+        self.push(paths)
+            .await
+            .err()
+            .map(|error| format!("{error:#}"))
     }
 
     async fn push(&self, paths: &[String]) -> Result<()> {
@@ -229,7 +291,10 @@ impl Context {
         .await?;
         let roots = plan::roots(&String::from_utf8_lossy(&stdout))?;
         self.roots.protect(&key, roots.iter().map(|(drv, _)| drv));
-        let plan = self.planner.plan(roots).await?;
+        let plan = self
+            .planner
+            .plan(roots, &Locate { ctx: self, build })
+            .await?;
 
         if !self.cache_host && !plan.derivations.is_empty() {
             let derivations: Vec<String> = plan.derivations.iter().map(|d| d.drv.clone()).collect();
@@ -288,8 +353,18 @@ impl Context {
             "1",
             "--builders",
             "",
-            &format!("{}^*", job.drv),
         ]);
+        if !self.cache_host {
+            command.args([
+                "--option",
+                "extra-substituters",
+                &self.cache_url,
+                "--option",
+                "narinfo-cache-negative-ttl",
+                "0",
+            ]);
+        }
+        command.arg(format!("{}^*", job.drv));
         nix::run(command, &self.out, move |line| {
             Some(WorkerMessage::BuildLog {
                 drv: drv.clone(),

@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     sync::Arc,
 };
 
@@ -11,6 +11,10 @@ use tokio::sync::Semaphore;
 use crate::drv::Derivation;
 
 const CONCURRENT_LOOKUPS: usize = 64;
+
+pub trait Locator {
+    fn locate(&self, paths: Vec<String>) -> impl Future<Output = Vec<String>> + Send;
+}
 
 pub struct Planner {
     caches: Vec<String>,
@@ -27,13 +31,18 @@ impl Planner {
         })
     }
 
-    pub async fn plan(&self, roots: Vec<(String, BTreeSet<String>)>) -> Result<Plan> {
+    pub async fn plan(
+        &self,
+        roots: Vec<(String, BTreeSet<String>)>,
+        locator: &(impl Locator + Sync),
+    ) -> Result<Plan> {
         let mut drvs: HashMap<String, Derivation> = HashMap::new();
         let mut needed: HashMap<String, BTreeSet<String>> = HashMap::new();
         let mut in_plan: BTreeSet<String> = BTreeSet::new();
         let mut checks = FuturesUnordered::new();
         let mut outputs = BTreeMap::new();
         let mut queue = roots;
+        let mut unresolved: Vec<(String, Vec<String>)> = Vec::new();
 
         for (drv, names) in &queue {
             let derivation = Derivation::read(drv).await?;
@@ -76,26 +85,51 @@ impl Planner {
                     })
                     .collect();
                 checks.push(async move {
-                    let available = match paths {
-                        Some(paths) => self.all_available(&paths).await,
+                    let available = match &paths {
+                        Some(paths) => self.all_available(paths).await,
                         None => false,
                     };
-                    (drv, available)
+                    (drv, paths, available)
                 });
             }
-            let Some((drv, available)) = checks.next().await else {
-                break;
-            };
-            if !available
-                && in_plan.insert(drv.clone())
-                && let Some(derivation) = drvs.get(&drv)
-            {
-                queue.extend(
-                    derivation
-                        .input_drvs
+            let results = match checks.next().await {
+                Some((drv, Some(paths), false)) => {
+                    unresolved.push((drv, paths));
+                    continue;
+                }
+                Some((drv, _, available)) => vec![(drv, available)],
+                None if unresolved.is_empty() => break,
+                None => {
+                    let wanted: BTreeSet<String> = unresolved
                         .iter()
-                        .map(|(input, names)| (input.clone(), names.clone())),
-                );
+                        .flat_map(|(_, paths)| paths.iter().cloned())
+                        .collect();
+                    let located: HashSet<String> = locator
+                        .locate(wanted.into_iter().collect())
+                        .await
+                        .into_iter()
+                        .collect();
+                    unresolved
+                        .drain(..)
+                        .map(|(drv, paths)| {
+                            let available = paths.iter().all(|path| located.contains(path));
+                            (drv, available)
+                        })
+                        .collect()
+                }
+            };
+            for (drv, available) in results {
+                if !available
+                    && in_plan.insert(drv.clone())
+                    && let Some(derivation) = drvs.get(&drv)
+                {
+                    queue.extend(
+                        derivation
+                            .input_drvs
+                            .iter()
+                            .map(|(input, names)| (input.clone(), names.clone())),
+                    );
+                }
             }
         }
         drop(checks);

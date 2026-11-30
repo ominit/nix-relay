@@ -1,4 +1,4 @@
-use std::{collections::HashSet, path::Path};
+use std::path::Path;
 
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
@@ -6,6 +6,25 @@ use tokio::{
 };
 
 use super::*;
+
+#[derive(Default)]
+struct Holding {
+    paths: Vec<String>,
+    asked: std::sync::Mutex<Vec<Vec<String>>>,
+}
+
+impl Locator for Holding {
+    fn locate(&self, paths: Vec<String>) -> impl Future<Output = Vec<String>> + Send {
+        if let Ok(mut asked) = self.asked.lock() {
+            asked.push(paths.clone());
+        }
+        let held = paths
+            .into_iter()
+            .filter(|path| self.paths.contains(path))
+            .collect();
+        std::future::ready(held)
+    }
+}
 
 fn out(name: &str) -> String {
     format!("/nix/store/{name:0>32}-{name}")
@@ -108,7 +127,10 @@ async fn plans_only_what_no_cache_has_and_stops_at_cached_inputs() {
     let url = cache(&[out("cached")]).await;
     let planner = Planner::new(vec![url]).unwrap();
     let plan = planner
-        .plan(vec![(root, BTreeSet::from(["out".to_owned()]))])
+        .plan(
+            vec![(root, BTreeSet::from(["out".to_owned()]))],
+            &Holding::default(),
+        )
         .await
         .unwrap();
 
@@ -141,7 +163,10 @@ async fn a_cached_root_needs_no_builds() {
     let url = cache(&[out("root")]).await;
     let plan = Planner::new(vec![url])
         .unwrap()
-        .plan(vec![(root, BTreeSet::from(["out".to_owned()]))])
+        .plan(
+            vec![(root, BTreeSet::from(["out".to_owned()]))],
+            &Holding::default(),
+        )
         .await
         .unwrap();
     assert!(plan.derivations.is_empty());
@@ -156,7 +181,10 @@ async fn a_missing_output_of_a_partly_cached_derivation_is_built() {
     let url = cache(&[out("lib")]).await;
     let plan = Planner::new(vec![url])
         .unwrap()
-        .plan(vec![(root, BTreeSet::from(["out".to_owned()]))])
+        .plan(
+            vec![(root, BTreeSet::from(["out".to_owned()]))],
+            &Holding::default(),
+        )
         .await
         .unwrap();
     assert_eq!(names(&plan), vec!["lib", "root"]);
@@ -170,10 +198,39 @@ async fn later_caches_are_checked_when_earlier_ones_miss() {
     let full = cache(&[out("root")]).await;
     let plan = Planner::new(vec![empty, full])
         .unwrap()
-        .plan(vec![(root, BTreeSet::from(["out".to_owned()]))])
+        .plan(
+            vec![(root, BTreeSet::from(["out".to_owned()]))],
+            &Holding::default(),
+        )
         .await
         .unwrap();
     assert!(plan.derivations.is_empty());
+}
+
+#[tokio::test]
+async fn a_located_output_stops_the_walk_one_wave_at_a_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    write_drv(d, "deep", &[], "");
+    write_drv(d, "held", &[("deep", &["out"])], "");
+    write_drv(d, "lib", &[], "");
+    let root = write_drv(d, "root", &[("held", &["out"]), ("lib", &["out"])], "");
+    let url = cache(&[]).await;
+    let holding = Holding {
+        paths: vec![out("held")],
+        ..Holding::default()
+    };
+    let plan = Planner::new(vec![url])
+        .unwrap()
+        .plan(vec![(root, BTreeSet::from(["out".to_owned()]))], &holding)
+        .await
+        .unwrap();
+    assert_eq!(names(&plan), vec!["lib", "root"]);
+    assert_eq!(plan.available, vec![out("held")]);
+    assert_eq!(
+        holding.asked.into_inner().unwrap(),
+        vec![vec![out("root")], vec![out("lib"), out("held")]]
+    );
 }
 
 #[test]

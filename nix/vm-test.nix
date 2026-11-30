@@ -115,6 +115,29 @@
             client.succeed("cd /root/proj && rm -f result* && nixr build '.#multi^*'")
             client.succeed("cd /root/proj && test -e result && test -e result-dev && test -e result-lib && rm -f result*")
 
+        with subtest("outputs the client built itself are pushed instead of rebuilt"):
+            client.succeed("cd /root/proj && echo second > nonce && nix build --no-link .#top")
+            out = client.succeed("cd /root/proj && nixr build .#top 2>&1")
+            print(out)
+            assert "store paths the cache is missing" in out
+            assert "building" not in out
+            top = client.succeed("readlink /root/proj/result").strip()
+            cachehost.succeed(f"nix-store --check-validity $(nix-store -qR {top})")
+
+        with subtest("outputs a worker built outside the relay are pushed instead of rebuilt"):
+            builder.succeed(
+                "mkdir -p /root/proj",
+                "cp ${./tests/flake.nix} /root/proj/flake.nix",
+                "echo third > /root/proj/nonce",
+                "cd /root/proj && nix build --no-link .#multi",
+            )
+            out = client.succeed("cd /root/proj && echo third > nonce && rm -f result* && nixr build .#multi 2>&1")
+            print(out)
+            assert "building" not in out
+            assert "store paths the cache is missing" not in out
+            client.succeed("grep -q '^third$' /root/proj/result")
+            cachehost.succeed("journalctl -u nix-relay-server | grep -q 'found paths outside the caches'")
+
         with subtest("a dirty git tree builds the same derivation as a local build"):
             client.succeed(
                 "cd /root/proj && rm -f result && git init -q && git add . && git -c user.name=t -c user.email=t@t commit -qm init",

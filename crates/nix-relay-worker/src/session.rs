@@ -58,7 +58,10 @@ pub async fn run(settings: &Settings) -> Result<()> {
                 | RelayMessage::Release { .. }
                 | RelayMessage::Import { .. }
                 | RelayMessage::Missing { .. }
-                | RelayMessage::Pushed { .. } => bail!("relay sent a job before welcoming us"),
+                | RelayMessage::Pushed { .. }
+                | RelayMessage::Located { .. }
+                | RelayMessage::Query { .. }
+                | RelayMessage::Share { .. } => bail!("relay sent a job before welcoming us"),
             },
             Ok(Some(Ok(
                 Message::Binary(_) | Message::Ping(_) | Message::Pong(_) | Message::Frame(_),
@@ -80,6 +83,7 @@ pub async fn run(settings: &Settings) -> Result<()> {
         roots: Roots::new(settings.gc_roots.clone()),
         pushes: Mutex::new(HashMap::new()),
         next_push: AtomicU64::new(0),
+        locates: Mutex::new(HashMap::new()),
     });
 
     let writer = tokio::spawn(async move {
@@ -153,6 +157,25 @@ pub async fn run(settings: &Settings) -> Result<()> {
                         }
                         RelayMessage::Missing { push, paths } => ctx.reply(push, PushReply::Missing(paths)),
                         RelayMessage::Pushed { push, error } => ctx.reply(push, PushReply::Pushed(error)),
+                        RelayMessage::Located { build, paths } => ctx.located(build, paths),
+                        RelayMessage::Query { query, paths } => {
+                            let ctx = ctx.clone();
+                            tasks.spawn(async move {
+                                let paths = ctx.have(paths).await;
+                                let _ = ctx.out.send(WorkerMessage::Have { query, paths }).await;
+                            });
+                        }
+                        RelayMessage::Share { share, paths } => {
+                            tracing::info!(share, paths = paths.len(), "sharing paths with the cache host");
+                            let ctx = ctx.clone();
+                            tasks.spawn(async move {
+                                let error = ctx.share(&paths).await;
+                                if let Some(error) = &error {
+                                    tracing::warn!(share, %error, "sharing paths failed");
+                                }
+                                let _ = ctx.out.send(WorkerMessage::Shared { share, error }).await;
+                            });
+                        }
                         RelayMessage::Protect { build, paths } => {
                             ctx.roots.protect(&Roots::build_key(build), &paths);
                         }
@@ -162,6 +185,7 @@ pub async fn run(settings: &Settings) -> Result<()> {
                             }
                             uploads.remove(&build);
                             ctx.roots.release(&Roots::build_key(build));
+                            ctx.located(build, Vec::new());
                         }
                         RelayMessage::Build { job } => {
                             tracing::info!(drv = %job.drv, "building");

@@ -7,6 +7,8 @@ pub const VERSION: u32 = 1;
 pub type BuildId = u64;
 pub type UploadId = u64;
 pub type PushId = u64;
+pub type QueryId = u64;
+pub type ShareId = u64;
 pub type StorePath = String;
 pub type DrvPath = String;
 
@@ -26,20 +28,71 @@ pub enum BuildRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ClientMessage {
-    Submit { version: u32, request: BuildRequest },
+    Submit {
+        version: u32,
+        host: String,
+        request: BuildRequest,
+    },
     UploadDone,
+    Have {
+        query: QueryId,
+        paths: Vec<StorePath>,
+    },
+    Push {
+        push: PushId,
+        paths: Vec<StorePath>,
+    },
+    PushDone {
+        push: PushId,
+    },
+    Shared {
+        share: ShareId,
+        error: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ClientEvent {
-    Evaluating { worker: String },
-    Upload { paths: Vec<StorePath> },
-    Planned { derivations: usize },
-    Started { drv: DrvPath, worker: String },
-    Log { drv: Option<DrvPath>, line: String },
-    Built { drv: DrvPath },
-    Finished { outcome: Outcome },
+    Evaluating {
+        worker: String,
+    },
+    Upload {
+        paths: Vec<StorePath>,
+    },
+    Planned {
+        derivations: usize,
+    },
+    Started {
+        drv: DrvPath,
+        worker: String,
+    },
+    Log {
+        drv: Option<DrvPath>,
+        line: String,
+    },
+    Built {
+        drv: DrvPath,
+    },
+    Finished {
+        outcome: Outcome,
+    },
+    Query {
+        query: QueryId,
+        paths: Vec<StorePath>,
+    },
+    Share {
+        share: ShareId,
+        paths: Vec<StorePath>,
+    },
+    Missing {
+        push: PushId,
+        paths: Vec<StorePath>,
+    },
+    Pushed {
+        push: PushId,
+        error: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -104,6 +157,18 @@ pub enum WorkerMessage {
         upload: UploadId,
         error: Option<String>,
     },
+    Locate {
+        build: BuildId,
+        paths: Vec<StorePath>,
+    },
+    Have {
+        query: QueryId,
+        paths: Vec<StorePath>,
+    },
+    Shared {
+        share: ShareId,
+        error: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -141,6 +206,18 @@ pub enum RelayMessage {
     Pushed {
         push: PushId,
         error: Option<String>,
+    },
+    Located {
+        build: BuildId,
+        paths: Vec<StorePath>,
+    },
+    Query {
+        query: QueryId,
+        paths: Vec<StorePath>,
+    },
+    Share {
+        share: ShareId,
+        paths: Vec<StorePath>,
     },
 }
 

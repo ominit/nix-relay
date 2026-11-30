@@ -65,6 +65,7 @@ async fn main() -> Result<()> {
             args.cache_url,
             hostname().wrap_err("reading the hostname")?,
             ids.clone(),
+            events.downgrade(),
         )
         .run(rx),
     );

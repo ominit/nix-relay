@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap, HashSet},
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -13,8 +13,8 @@ use futures_util::{
     stream::{SplitSink, SplitStream},
 };
 use nix_relay_protocol::{
-    BuildId, ClientEvent, ClientMessage, Outcome, PushId, RelayMessage, StorePath, UploadId,
-    VERSION, WorkerInfo, WorkerMessage, decode_frame, encode_frame,
+    BuildId, ClientEvent, ClientMessage, Outcome, PushId, QueryId, RelayMessage, ShareId,
+    StorePath, UploadId, VERSION, WorkerInfo, WorkerMessage, decode_frame, encode_frame,
 };
 use serde::{Serialize, de::DeserializeOwned};
 use tokio::sync::mpsc;
@@ -23,6 +23,7 @@ use crate::scheduler::{Action, Scheduler, WorkerId};
 
 const PING_INTERVAL: Duration = Duration::from_secs(20);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+const QUERY_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub enum Outgoing {
     Text(String),
@@ -61,6 +62,10 @@ pub enum Event {
     ClientLeft {
         build: BuildId,
     },
+    QueryTimeout {
+        build: BuildId,
+        query: QueryId,
+    },
 }
 
 struct Connected {
@@ -69,32 +74,106 @@ struct Connected {
     cache_host: bool,
 }
 
+struct Client {
+    tx: mpsc::Sender<Outgoing>,
+    host: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+enum Holder {
+    Worker(WorkerId),
+    Client(BuildId),
+}
+
+enum Notice {
+    Query {
+        query: QueryId,
+        paths: Vec<StorePath>,
+    },
+    Share {
+        share: ShareId,
+        paths: Vec<StorePath>,
+    },
+    Missing {
+        push: PushId,
+        paths: Vec<StorePath>,
+    },
+    Pushed {
+        push: PushId,
+        error: Option<String>,
+    },
+}
+
+impl Holder {
+    fn tell(self, notice: Notice) -> Action {
+        match self {
+            Self::Worker(id) => Action::Worker(
+                id,
+                match notice {
+                    Notice::Query { query, paths } => RelayMessage::Query { query, paths },
+                    Notice::Share { share, paths } => RelayMessage::Share { share, paths },
+                    Notice::Missing { push, paths } => RelayMessage::Missing { push, paths },
+                    Notice::Pushed { push, error } => RelayMessage::Pushed { push, error },
+                },
+            ),
+            Self::Client(build) => Action::Client(
+                build,
+                match notice {
+                    Notice::Query { query, paths } => ClientEvent::Query { query, paths },
+                    Notice::Share { share, paths } => ClientEvent::Share { share, paths },
+                    Notice::Missing { push, paths } => ClientEvent::Missing { push, paths },
+                    Notice::Pushed { push, error } => ClientEvent::Pushed { push, error },
+                },
+            ),
+        }
+    }
+}
+
 struct Push {
-    worker: WorkerId,
+    holder: Holder,
     push: PushId,
     cache_host: WorkerId,
+}
+
+struct Locate {
+    worker: WorkerId,
+    query: QueryId,
+    wanted: HashSet<StorePath>,
+    asked: HashSet<Holder>,
+    found: BTreeMap<StorePath, Holder>,
+    shares: HashMap<ShareId, (Holder, Vec<StorePath>)>,
+    located: Vec<StorePath>,
 }
 
 pub struct Relay {
     cache_url: String,
     ids: Arc<AtomicU64>,
+    events: mpsc::WeakSender<Event>,
     scheduler: Scheduler,
     workers: HashMap<WorkerId, Connected>,
-    clients: HashMap<BuildId, mpsc::Sender<Outgoing>>,
+    clients: HashMap<BuildId, Client>,
     pushes: HashMap<UploadId, Push>,
-    uploads: HashMap<(WorkerId, PushId), UploadId>,
+    uploads: HashMap<(Holder, PushId), UploadId>,
+    locates: HashMap<BuildId, Locate>,
 }
 
 impl Relay {
-    pub fn new(cache_url: String, cache_host: String, ids: Arc<AtomicU64>) -> Self {
+    pub fn new(
+        cache_url: String,
+        cache_host: String,
+        ids: Arc<AtomicU64>,
+        events: mpsc::WeakSender<Event>,
+    ) -> Self {
         Self {
             scheduler: Scheduler::new(cache_url.clone(), cache_host),
             cache_url,
             ids,
+            events,
             workers: HashMap::new(),
             clients: HashMap::new(),
             pushes: HashMap::new(),
             uploads: HashMap::new(),
+            locates: HashMap::new(),
         }
     }
 
@@ -103,6 +182,10 @@ impl Relay {
             let actions = self.handle(event).await;
             self.apply(actions).await;
         }
+    }
+
+    fn next_id(&self) -> u64 {
+        self.ids.fetch_add(1, Ordering::Relaxed)
     }
 
     async fn handle(&mut self, event: Event) -> Vec<Action> {
@@ -126,58 +209,46 @@ impl Relay {
                 self.scheduler.add_worker(id, info)
             }
             Event::WorkerLeft { id } => {
-                let mut actions = self.drop_pushes(id);
+                let mut actions = self.drop_pushes(Holder::Worker(id));
+                self.locates.retain(|_, locate| locate.worker != id);
                 if let Some(worker) = self.workers.remove(&id) {
                     tracing::info!(worker = %worker.name, "worker left");
                 }
+                actions.extend(self.holder_left(Holder::Worker(id)));
                 actions.extend(self.scheduler.remove_worker(id));
                 actions
             }
             Event::Worker { id, message } => self.worker_message(id, message),
             Event::WorkerData { id, data } => {
                 if let Some((push, data)) = decode_frame(&data)
-                    && let Some(&upload) = self.uploads.get(&(id, push))
-                    && let Some(push) = self.pushes.get(&upload)
-                    && let Some(cache_host) = self.workers.get(&push.cache_host)
-                    && cache_host
-                        .tx
-                        .send(Outgoing::Binary(encode_frame(upload, data)))
-                        .await
-                        .is_err()
+                    && let Some(&upload) = self.uploads.get(&(Holder::Worker(id), push))
                 {
-                    tracing::debug!(upload, "cache host went away during a push");
+                    self.forward(upload, data).await;
                 }
                 Vec::new()
             }
             Event::ClientJoined { build, tx } => {
-                self.clients.insert(build, tx);
+                self.clients.insert(build, Client { tx, host: None });
                 Vec::new()
             }
             Event::ClientLeft { build } => {
+                let mut actions = self.drop_pushes(Holder::Client(build));
                 self.clients.remove(&build);
-                self.scheduler.client_gone(build)
+                self.locates.remove(&build);
+                actions.extend(self.scheduler.client_gone(build));
+                actions
             }
-            Event::Client { build, message } => match message {
-                ClientMessage::Submit { version, request } => {
-                    if version == VERSION {
-                        tracing::info!(build, ?request, "build submitted");
-                        self.scheduler.submit(build, request)
-                    } else {
-                        let error = format!(
-                            "nixr speaks protocol version {version}, but the relay speaks {VERSION}"
-                        );
-                        vec![Action::Client(
-                            build,
-                            ClientEvent::Finished {
-                                outcome: Outcome::Failed { error },
-                            },
-                        )]
-                    }
-                }
-                ClientMessage::UploadDone => self.scheduler.upload_done(build),
-            },
+            Event::Client { build, message } => self.client_message(build, message),
             Event::ClientData { build, data } => {
-                if let Some(worker) = self.scheduler.eval_worker(build)
+                let holder = Holder::Client(build);
+                if let Some(&upload) = self
+                    .pushes
+                    .iter()
+                    .find(|(_, push)| push.holder == holder)
+                    .map(|(upload, _)| upload)
+                {
+                    self.forward(upload, &data).await;
+                } else if let Some(worker) = self.scheduler.eval_worker(build)
                     && let Some(worker) = self.workers.get(&worker)
                 {
                     let frame = encode_frame(build, &data);
@@ -187,10 +258,58 @@ impl Relay {
                 }
                 Vec::new()
             }
+            Event::QueryTimeout { build, query } => {
+                match self.locates.get_mut(&build) {
+                    Some(locate) if locate.query == query && !locate.asked.is_empty() => {
+                        tracing::debug!(
+                            build,
+                            unanswered = locate.asked.len(),
+                            "stores did not answer in time"
+                        );
+                        locate.asked.clear();
+                    }
+                    Some(_) | None => return Vec::new(),
+                }
+                self.advance(build)
+            }
+        }
+    }
+
+    fn client_message(&mut self, build: BuildId, message: ClientMessage) -> Vec<Action> {
+        let holder = Holder::Client(build);
+        match message {
+            ClientMessage::Submit {
+                version,
+                host,
+                request,
+            } => {
+                if version != VERSION {
+                    let error = format!(
+                        "nixr speaks protocol version {version}, but the relay speaks {VERSION}"
+                    );
+                    return vec![Action::Client(
+                        build,
+                        ClientEvent::Finished {
+                            outcome: Outcome::Failed { error },
+                        },
+                    )];
+                }
+                tracing::info!(build, %host, ?request, "build submitted");
+                if let Some(client) = self.clients.get_mut(&build) {
+                    client.host = Some(host);
+                }
+                self.scheduler.submit(build, request)
+            }
+            ClientMessage::UploadDone => self.scheduler.upload_done(build),
+            ClientMessage::Have { query, paths } => self.have(holder, query, paths),
+            ClientMessage::Push { push, paths } => self.start_push(holder, push, paths),
+            ClientMessage::PushDone { push } => self.push_done(holder, push),
+            ClientMessage::Shared { share, error } => self.shared(holder, share, error),
         }
     }
 
     fn worker_message(&mut self, id: WorkerId, message: WorkerMessage) -> Vec<Action> {
+        let holder = Holder::Worker(id);
         match message {
             WorkerMessage::Register { .. } => Vec::new(),
             WorkerMessage::Upload { build, paths } => {
@@ -202,26 +321,13 @@ impl Relay {
             }
             WorkerMessage::BuildLog { drv, line } => self.scheduler.build_log(&drv, &line),
             WorkerMessage::Built { drv, result } => self.scheduler.built(id, &drv, result),
-            WorkerMessage::Push { push, paths } => self.start_push(id, push, paths),
-            WorkerMessage::PushDone { push } => self
-                .uploads
-                .get(&(id, push))
-                .and_then(|&upload| {
-                    let push = self.pushes.get(&upload)?;
-                    Some(vec![Action::Worker(
-                        push.cache_host,
-                        RelayMessage::UploadDone { upload },
-                    )])
-                })
-                .unwrap_or_default(),
+            WorkerMessage::Push { push, paths } => self.start_push(holder, push, paths),
+            WorkerMessage::PushDone { push } => self.push_done(holder, push),
             WorkerMessage::Missing { upload, paths } => match self.pushes.get(&upload) {
-                Some(push) if push.cache_host == id => vec![Action::Worker(
-                    push.worker,
-                    RelayMessage::Missing {
-                        push: push.push,
-                        paths,
-                    },
-                )],
+                Some(push) if push.cache_host == id => vec![push.holder.tell(Notice::Missing {
+                    push: push.push,
+                    paths,
+                })],
                 Some(_) | None => Vec::new(),
             },
             WorkerMessage::Imported { upload, error } => {
@@ -231,20 +337,167 @@ impl Relay {
                 }
                 self.finish_push(upload)
                     .map(|push| {
-                        vec![Action::Worker(
-                            push.worker,
-                            RelayMessage::Pushed {
-                                push: push.push,
-                                error,
-                            },
-                        )]
+                        vec![push.holder.tell(Notice::Pushed {
+                            push: push.push,
+                            error,
+                        })]
                     })
                     .unwrap_or_default()
             }
+            WorkerMessage::Locate { build, paths } => self.locate(id, build, paths),
+            WorkerMessage::Have { query, paths } => self.have(holder, query, paths),
+            WorkerMessage::Shared { share, error } => self.shared(holder, share, error),
         }
     }
 
-    fn start_push(&mut self, worker: WorkerId, push: PushId, paths: Vec<StorePath>) -> Vec<Action> {
+    fn holders(&self, build: BuildId) -> Vec<Holder> {
+        let mut workers: Vec<(&WorkerId, &Connected)> = self.workers.iter().collect();
+        workers.sort_by_key(|&(&id, _)| id);
+        let mut hosts = HashSet::new();
+        let mut holders = Vec::new();
+        for (&id, worker) in workers {
+            if !worker.cache_host && hosts.insert(worker.name.as_str()) {
+                holders.push(Holder::Worker(id));
+            }
+        }
+        if let Some(Client {
+            host: Some(host), ..
+        }) = self.clients.get(&build)
+            && !self.scheduler.is_cache_host(host)
+            && hosts.insert(host.as_str())
+        {
+            holders.push(Holder::Client(build));
+        }
+        holders
+    }
+
+    fn locate(&mut self, worker: WorkerId, build: BuildId, paths: Vec<StorePath>) -> Vec<Action> {
+        if self.scheduler.eval_worker(build) != Some(worker) {
+            return Vec::new();
+        }
+        let holders = self.holders(build);
+        let query = self.next_id();
+        let mut actions: Vec<Action> = holders
+            .iter()
+            .map(|holder| {
+                holder.tell(Notice::Query {
+                    query,
+                    paths: paths.clone(),
+                })
+            })
+            .collect();
+        if !holders.is_empty()
+            && let Some(events) = self.events.upgrade()
+        {
+            tokio::spawn(async move {
+                tokio::time::sleep(QUERY_TIMEOUT).await;
+                let _ = events.send(Event::QueryTimeout { build, query }).await;
+            });
+        }
+        self.locates.insert(
+            build,
+            Locate {
+                worker,
+                query,
+                wanted: paths.into_iter().collect(),
+                asked: holders.into_iter().collect(),
+                found: BTreeMap::new(),
+                shares: HashMap::new(),
+                located: Vec::new(),
+            },
+        );
+        actions.extend(self.advance(build));
+        actions
+    }
+
+    fn have(&mut self, holder: Holder, query: QueryId, paths: Vec<StorePath>) -> Vec<Action> {
+        let Some((&build, locate)) = self
+            .locates
+            .iter_mut()
+            .find(|(_, locate)| locate.query == query)
+        else {
+            return Vec::new();
+        };
+        if !locate.asked.remove(&holder) {
+            return Vec::new();
+        }
+        for path in paths {
+            if locate.wanted.contains(&path) {
+                locate.found.entry(path).or_insert(holder);
+            }
+        }
+        self.advance(build)
+    }
+
+    fn shared(&mut self, holder: Holder, share: ShareId, error: Option<String>) -> Vec<Action> {
+        let Some((&build, locate)) = self
+            .locates
+            .iter_mut()
+            .find(|(_, locate)| locate.shares.contains_key(&share))
+        else {
+            return Vec::new();
+        };
+        let Some((_, paths)) = locate
+            .shares
+            .remove(&share)
+            .filter(|(owner, _)| *owner == holder)
+        else {
+            return Vec::new();
+        };
+        match error {
+            None => locate.located.extend(paths),
+            Some(error) => tracing::warn!(build, share, %error, "sharing paths failed"),
+        }
+        self.advance(build)
+    }
+
+    fn holder_left(&mut self, gone: Holder) -> Vec<Action> {
+        let mut builds = Vec::new();
+        for (&build, locate) in &mut self.locates {
+            locate.asked.remove(&gone);
+            locate.found.retain(|_, holder| *holder != gone);
+            locate.shares.retain(|_, (holder, _)| *holder != gone);
+            builds.push(build);
+        }
+        builds
+            .into_iter()
+            .flat_map(|build| self.advance(build))
+            .collect()
+    }
+
+    fn advance(&mut self, build: BuildId) -> Vec<Action> {
+        let Some(locate) = self.locates.get_mut(&build) else {
+            return Vec::new();
+        };
+        if !locate.asked.is_empty() || !locate.shares.is_empty() {
+            return Vec::new();
+        }
+        if locate.found.is_empty() {
+            let worker = locate.worker;
+            let paths = std::mem::take(&mut locate.located);
+            self.locates.remove(&build);
+            if !paths.is_empty() {
+                tracing::info!(build, paths = paths.len(), "found paths outside the caches");
+            }
+            return vec![Action::Worker(
+                worker,
+                RelayMessage::Located { build, paths },
+            )];
+        }
+        let mut by_holder: BTreeMap<Holder, Vec<StorePath>> = BTreeMap::new();
+        for (path, holder) in std::mem::take(&mut locate.found) {
+            by_holder.entry(holder).or_default().push(path);
+        }
+        let mut actions = Vec::new();
+        for (holder, paths) in by_holder {
+            let share = self.ids.fetch_add(1, Ordering::Relaxed);
+            locate.shares.insert(share, (holder, paths.clone()));
+            actions.push(holder.tell(Notice::Share { share, paths }));
+        }
+        actions
+    }
+
+    fn start_push(&mut self, holder: Holder, push: PushId, paths: Vec<StorePath>) -> Vec<Action> {
         let Some(cache_host) = self
             .workers
             .iter()
@@ -252,53 +505,73 @@ impl Relay {
             .map(|(&id, _)| id)
             .min()
         else {
-            return vec![Action::Worker(
-                worker,
-                RelayMessage::Pushed {
-                    push,
-                    error: Some("no cache host is connected to the relay".to_owned()),
-                },
-            )];
+            return vec![holder.tell(Notice::Pushed {
+                push,
+                error: Some("no cache host is connected to the relay".to_owned()),
+            })];
         };
-        let upload = self.ids.fetch_add(1, Ordering::Relaxed);
+        let upload = self.next_id();
         self.pushes.insert(
             upload,
             Push {
-                worker,
+                holder,
                 push,
                 cache_host,
             },
         );
-        self.uploads.insert((worker, push), upload);
+        self.uploads.insert((holder, push), upload);
         vec![Action::Worker(
             cache_host,
             RelayMessage::Import { upload, paths },
         )]
     }
 
+    fn push_done(&self, holder: Holder, push: PushId) -> Vec<Action> {
+        self.uploads
+            .get(&(holder, push))
+            .and_then(|&upload| {
+                let push = self.pushes.get(&upload)?;
+                Some(vec![Action::Worker(
+                    push.cache_host,
+                    RelayMessage::UploadDone { upload },
+                )])
+            })
+            .unwrap_or_default()
+    }
+
+    async fn forward(&self, upload: UploadId, data: &[u8]) {
+        if let Some(push) = self.pushes.get(&upload)
+            && let Some(cache_host) = self.workers.get(&push.cache_host)
+            && cache_host
+                .tx
+                .send(Outgoing::Binary(encode_frame(upload, data)))
+                .await
+                .is_err()
+        {
+            tracing::debug!(upload, "cache host went away during a push");
+        }
+    }
+
     fn finish_push(&mut self, upload: UploadId) -> Option<Push> {
         let push = self.pushes.remove(&upload)?;
-        self.uploads.remove(&(push.worker, push.push));
+        self.uploads.remove(&(push.holder, push.push));
         Some(push)
     }
 
-    fn drop_pushes(&mut self, id: WorkerId) -> Vec<Action> {
+    fn drop_pushes(&mut self, gone: Holder) -> Vec<Action> {
         let mut actions = Vec::new();
         for (upload, push) in self
             .pushes
-            .extract_if(|_, push| push.worker == id || push.cache_host == id)
+            .extract_if(|_, push| push.holder == gone || Holder::Worker(push.cache_host) == gone)
         {
-            self.uploads.remove(&(push.worker, push.push));
-            actions.push(if push.worker == id {
+            self.uploads.remove(&(push.holder, push.push));
+            actions.push(if push.holder == gone {
                 Action::Worker(push.cache_host, RelayMessage::UploadDone { upload })
             } else {
-                Action::Worker(
-                    push.worker,
-                    RelayMessage::Pushed {
-                        push: push.push,
-                        error: Some("the cache host disconnected during the push".to_owned()),
-                    },
-                )
+                push.holder.tell(Notice::Pushed {
+                    push: push.push,
+                    error: Some("the cache host disconnected during the push".to_owned()),
+                })
             });
         }
         actions
@@ -321,8 +594,8 @@ impl Relay {
                             }
                         }
                     }
-                    if let Some(tx) = self.clients.get(&build) {
-                        send(tx, &event).await;
+                    if let Some(client) = self.clients.get(&build) {
+                        send(&client.tx, &event).await;
                     }
                 }
             }
@@ -358,7 +631,10 @@ pub async fn serve_worker(socket: WebSocket, events: mpsc::Sender<Event>, id: Wo
             | WorkerMessage::Push { .. }
             | WorkerMessage::PushDone { .. }
             | WorkerMessage::Missing { .. }
-            | WorkerMessage::Imported { .. },
+            | WorkerMessage::Imported { .. }
+            | WorkerMessage::Locate { .. }
+            | WorkerMessage::Have { .. }
+            | WorkerMessage::Shared { .. },
         )
         | None => {
             tracing::warn!("worker connection closed before it registered");

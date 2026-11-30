@@ -1,9 +1,12 @@
-use std::{collections::BTreeMap, process::Stdio};
+use std::{
+    collections::{BTreeMap, HashSet},
+    process::Stdio,
+};
 
 use color_eyre::eyre::{Result, WrapErr, bail};
 use futures_util::{Sink, SinkExt, Stream, StreamExt};
 use nix_relay_protocol::{
-    BuildRequest, ClientEvent, ClientMessage, Outcome, VERSION, store_path_name,
+    BuildRequest, ClientEvent, ClientMessage, Outcome, VERSION, hostname, store_path_name,
 };
 use tokio::{io::AsyncReadExt, process::Command};
 use tokio_tungstenite::{
@@ -24,6 +27,7 @@ pub async fn remote(relay: &str, request: BuildRequest) -> Result<Outcome> {
         &mut sink,
         &ClientMessage::Submit {
             version: VERSION,
+            host: hostname().wrap_err("reading the hostname")?,
             request,
         },
     )
@@ -61,6 +65,29 @@ pub async fn remote(relay: &str, request: BuildRequest) -> Result<Outcome> {
             ClientEvent::Built { drv } => {
                 built += 1;
                 eprintln!("[{built}/{total}] built {}", store_path_name(&drv));
+            }
+            ClientEvent::Query { query, paths } => {
+                let paths = have(paths).await;
+                send(&mut sink, &ClientMessage::Have { query, paths }).await?;
+            }
+            ClientEvent::Share { share, paths } => match closure(&paths).await {
+                Ok(paths) => send(&mut sink, &ClientMessage::Push { push: share, paths }).await?,
+                Err(error) => {
+                    let error = Some(format!("{error:#}"));
+                    send(&mut sink, &ClientMessage::Shared { share, error }).await?;
+                }
+            },
+            ClientEvent::Missing { push, paths } => {
+                if !paths.is_empty() {
+                    eprintln!("uploading {} store paths the cache is missing", paths.len());
+                    if let Err(error) = upload(&mut sink, &paths).await {
+                        eprintln!("warning: uploading store paths failed: {error:#}");
+                    }
+                    send(&mut sink, &ClientMessage::PushDone { push }).await?;
+                }
+            }
+            ClientEvent::Pushed { push, error } => {
+                send(&mut sink, &ClientMessage::Shared { share: push, error }).await?;
             }
             ClientEvent::Finished { outcome } => {
                 if let Outcome::Succeeded { outputs, cache } = &outcome {
@@ -150,6 +177,48 @@ where
         bail!("nix-store --export failed with {status}");
     }
     Ok(())
+}
+
+async fn have(paths: Vec<String>) -> Vec<String> {
+    match store(&["--check-validity", "--print-invalid"], &paths).await {
+        Ok(invalid) => {
+            let invalid: HashSet<String> = invalid.into_iter().collect();
+            paths
+                .into_iter()
+                .filter(|path| !invalid.contains(path))
+                .collect()
+        }
+        Err(error) => {
+            eprintln!("warning: {error:#}");
+            Vec::new()
+        }
+    }
+}
+
+async fn closure(paths: &[String]) -> Result<Vec<String>> {
+    store(&["--query", "--requisites"], paths).await
+}
+
+async fn store(args: &[&str], paths: &[String]) -> Result<Vec<String>> {
+    let output = Command::new("nix-store")
+        .args(args)
+        .args(paths)
+        .stdin(Stdio::null())
+        .output()
+        .await
+        .wrap_err("running nix-store")?;
+    if !output.status.success() {
+        bail!(
+            "nix-store {} failed with {}:\n{}",
+            args.join(" "),
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim_end()
+        );
+    }
+    Ok(String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .map(str::to_owned)
+        .collect())
 }
 
 async fn send<S>(sink: &mut S, message: &ClientMessage) -> Result<()>
