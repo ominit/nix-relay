@@ -35,10 +35,18 @@ impl Context {
                 source_info,
                 subdir,
                 attributes,
+                outputs,
                 sources,
             } => {
-                let expr = flake_expr(&source, source_info, &subdir, &attributes);
-                self.flake(build, &expr, &sources, upload).await
+                let expr = flake_expr(
+                    &source,
+                    source_info,
+                    &subdir,
+                    &attributes,
+                    outputs.is_some(),
+                );
+                self.flake(build, &expr, outputs.as_deref(), &sources, upload)
+                    .await
             }
         };
         match result {
@@ -53,6 +61,7 @@ impl Context {
         &self,
         build: BuildId,
         expr: &str,
+        outputs: Option<&str>,
         sources: &[String],
         upload: mpsc::Receiver<Vec<u8>>,
     ) -> Result<Plan> {
@@ -81,6 +90,9 @@ impl Context {
             "--expr",
             expr,
         ]);
+        if let Some(outputs) = outputs {
+            command.arg(format!("^{outputs}"));
+        }
         let stdout = nix::run(command, &self.out, |line| {
             (!is_dry_run_summary(&line)).then_some(WorkerMessage::EvalLog { build, line })
         })
@@ -177,12 +189,14 @@ fn flake_expr(
     source_info: Map<String, Value>,
     subdir: &str,
     attributes: &[Vec<String>],
+    explicit_outputs: bool,
 ) -> String {
     let args = json!({
         "source": source,
         "sourceInfo": source_info,
         "subdir": subdir,
         "attributes": attributes,
+        "explicitOutputs": explicit_outputs,
     });
     format!(
         "({}) (builtins.fromJSON {})",

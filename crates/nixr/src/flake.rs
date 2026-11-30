@@ -6,10 +6,8 @@ use serde_json::Value;
 use tokio::process::Command;
 
 pub async fn request(installable: &str) -> Result<BuildRequest> {
+    let (installable, outputs) = split_outputs(installable);
     let (flake, fragment) = installable.split_once('#').unwrap_or((installable, ""));
-    if fragment.contains('^') {
-        bail!("nixr can't select outputs with ^ yet");
-    }
 
     let metadata = nix_json(&["flake", "metadata", "--json", flake]).await?;
     let archive = nix_json(&["flake", "archive", "--json", flake]).await?;
@@ -48,8 +46,24 @@ pub async fn request(installable: &str) -> Result<BuildRequest> {
         source_info,
         subdir,
         attributes: attributes(fragment, system.trim())?,
+        outputs: outputs.map(str::to_owned),
         sources,
     })
+}
+
+pub fn split_outputs(installable: &str) -> (&str, Option<&str>) {
+    match installable.rsplit_once('^') {
+        Some((installable, outputs)) => (installable, Some(outputs)),
+        None => (installable, None),
+    }
+}
+
+pub fn out_link(output: &str) -> String {
+    if output == "out" {
+        "result".to_owned()
+    } else {
+        format!("result-{output}")
+    }
 }
 
 pub fn attributes(fragment: &str, system: &str) -> Result<Vec<Vec<String>>> {

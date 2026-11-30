@@ -1,4 +1,4 @@
-use std::process::Stdio;
+use std::{collections::BTreeMap, process::Stdio};
 
 use color_eyre::eyre::{Result, WrapErr, bail};
 use futures_util::{Sink, SinkExt, Stream, StreamExt};
@@ -63,12 +63,8 @@ pub async fn remote(relay: &str, request: BuildRequest) -> Result<Outcome> {
                 eprintln!("[{built}/{total}] built {}", store_path_name(&drv));
             }
             ClientEvent::Finished { outcome } => {
-                if let Outcome::Succeeded {
-                    outputs,
-                    fetch_from,
-                } = &outcome
-                {
-                    keep_alive(&mut stream, fetch(outputs, fetch_from.as_deref())).await?;
+                if let Outcome::Succeeded { outputs, cache } = &outcome {
+                    keep_alive(&mut stream, fetch(outputs, cache)).await?;
                 }
                 let _ = sink.close().await;
                 return Ok(outcome);
@@ -93,10 +89,9 @@ where
     }
 }
 
-async fn fetch(outputs: &[String], fetch_from: Option<&str>) -> Result<()> {
-    if let Some(cache) = fetch_from {
-        let mut copy = Command::new("nix");
-        copy.args([
+async fn fetch(outputs: &BTreeMap<String, String>, cache: &str) -> Result<()> {
+    let copy = Command::new("nix")
+        .args([
             "copy",
             "--from",
             cache,
@@ -104,14 +99,25 @@ async fn fetch(outputs: &[String], fetch_from: Option<&str>) -> Result<()> {
             "narinfo-cache-negative-ttl",
             "0",
         ])
-        .args(outputs);
-        run(copy)
-            .await
-            .wrap_err_with(|| format!("copying the outputs from {cache}"))?;
+        .args(outputs.values())
+        .stdin(Stdio::null())
+        .output()
+        .await
+        .wrap_err("running nix copy")?;
+    for (name, path) in outputs {
+        let mut link = Command::new("nix");
+        link.args(["build", "--out-link", &crate::flake::out_link(name), path]);
+        if let Err(error) = run(link).await {
+            if copy.status.success() {
+                return Err(error);
+            }
+            return Err(error).wrap_err(format!(
+                "copying the outputs from {cache} also failed:\n{}",
+                String::from_utf8_lossy(&copy.stderr).trim_end()
+            ));
+        }
     }
-    let mut link = Command::new("nix");
-    link.args(["build", "--out-link", "result"]).args(outputs);
-    run(link).await
+    Ok(())
 }
 
 async fn upload<S>(sink: &mut S, paths: &[String]) -> Result<()>

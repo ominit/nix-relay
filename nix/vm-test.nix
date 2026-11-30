@@ -127,6 +127,16 @@
             client.succeed("grep -q '^first ' /root/proj/result")
             mayohiga.wait_until_succeeds(f"test -z \"$(ls -A {roots})\"")
 
+        with subtest("outputs and result links match a local nix build"):
+            client.succeed("cd /root/proj && rm -f result* && nixr build .#multi")
+            client.succeed("cd /root/proj && test -e result && ! test -e result-dev && ! test -e result-lib")
+            client.succeed("cd /root/proj && rm -f result* && nixr build '.#multi^dev'")
+            client.succeed("cd /root/proj && test -e result-dev && ! test -e result && ! test -e result-lib")
+            local = client.succeed("cd /root/proj && nix eval --raw .#multi.dev.outPath").strip()
+            assert client.succeed("readlink /root/proj/result-dev").strip() == local
+            client.succeed("cd /root/proj && rm -f result* && nixr build '.#multi^*'")
+            client.succeed("cd /root/proj && test -e result && test -e result-dev && test -e result-lib && rm -f result*")
+
         with subtest("a dirty git tree builds the same derivation as a local build"):
             client.succeed(
                 "cd /root/proj && rm -f result && git init -q && git add . && git -c user.name=t -c user.email=t@t commit -qm init",

@@ -50,7 +50,7 @@ enum Phase {
     Queued,
     Evaluating(WorkerId),
     Building {
-        outputs: Vec<String>,
+        outputs: BTreeMap<String, StorePath>,
         remaining: HashSet<DrvPath>,
     },
 }
@@ -222,7 +222,7 @@ impl Scheduler {
     fn protect(&mut self, build: BuildId, plan: &Plan, actions: &mut Vec<Action>) {
         let paths: BTreeSet<&StorePath> = plan
             .outputs
-            .iter()
+            .values()
             .chain(&plan.available)
             .chain(
                 plan.derivations
@@ -304,7 +304,7 @@ impl Scheduler {
                     if let Some(outputs) = finished {
                         let outcome = Outcome::Succeeded {
                             outputs,
-                            fetch_from: Some(self.cache_url.clone()),
+                            cache: self.cache_url.clone(),
                         };
                         self.finish(build, outcome, &mut actions);
                     }
@@ -395,12 +395,11 @@ impl Scheduler {
             .map(|(drv, _)| drv.clone())
             .collect();
         if remaining.is_empty() {
-            let fetch_from = (count > 0).then(|| self.cache_url.clone());
             self.finish(
                 build,
                 Outcome::Succeeded {
                     outputs: plan.outputs,
-                    fetch_from,
+                    cache: self.cache_url.clone(),
                 },
                 actions,
             );

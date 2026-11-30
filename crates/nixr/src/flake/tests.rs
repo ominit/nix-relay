@@ -86,3 +86,20 @@ fn sources_include_every_input_once() {
         ]
     );
 }
+
+#[test]
+fn outputs_are_split_at_the_last_caret_like_nix_does() {
+    assert_eq!(split_outputs(".#hello"), (".#hello", None));
+    assert_eq!(
+        split_outputs(".#hello^dev,man"),
+        (".#hello", Some("dev,man"))
+    );
+    assert_eq!(split_outputs(".^*"), (".", Some("*")));
+    assert_eq!(split_outputs(".#\"a^b\"^out"), (".#\"a^b\"", Some("out")));
+}
+
+#[test]
+fn out_links_are_named_after_their_output() {
+    assert_eq!(out_link("out"), "result");
+    assert_eq!(out_link("dev"), "result-dev");
+}

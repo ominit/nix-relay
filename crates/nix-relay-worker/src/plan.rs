@@ -32,7 +32,7 @@ impl Planner {
         let mut needed: HashMap<String, BTreeSet<String>> = HashMap::new();
         let mut in_plan: BTreeSet<String> = BTreeSet::new();
         let mut checks = FuturesUnordered::new();
-        let mut outputs = Vec::new();
+        let mut outputs = BTreeMap::new();
         let mut queue = roots;
 
         for (drv, names) in &queue {
@@ -42,7 +42,7 @@ impl Planner {
                     .outputs
                     .get(name)
                     .ok_or_else(|| eyre!("{drv} has no output {name}"))?;
-                outputs.push(path.clone());
+                outputs.insert(name.clone(), path.clone());
             }
             drvs.insert(drv.clone(), derivation);
         }

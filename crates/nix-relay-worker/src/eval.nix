@@ -101,7 +101,32 @@ args: let
   found = filter (path: has path flake) args.attributes;
 
   show = path: "'${concatStringsSep "." path}'";
+
+  value = foldl' (set: name: set.${name}) flake (head found);
+
+  defaultOutputs =
+    if value ? outputSpecified
+    then
+      (
+        if value.outputSpecified && value ? outputName
+        then [value.outputName]
+        else []
+      )
+    else value.meta.outputsToInstall or [];
 in
   if found == []
   then throw "flake does not provide attribute ${concatStringsSep ", " (map show args.attributes)}"
-  else foldl' (set: name: set.${name}) flake (head found)
+  else if args.explicitOutputs || value.type or null != "derivation"
+  then value
+  else
+    value
+    // {
+      meta =
+        (value.meta or {})
+        // {
+          outputsToInstall =
+            if defaultOutputs == []
+            then ["out"]
+            else defaultOutputs;
+        };
+    }

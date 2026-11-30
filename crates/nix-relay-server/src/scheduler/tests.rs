@@ -34,14 +34,19 @@ fn request() -> BuildRequest {
         source_info: serde_json::Map::new(),
         subdir: String::new(),
         attributes: vec![vec!["default".to_owned()]],
+        outputs: None,
         sources: Vec::new(),
     }
+}
+
+fn root_outputs() -> BTreeMap<String, String> {
+    BTreeMap::from([("out".to_owned(), "/nix/store/root".to_owned())])
 }
 
 fn planned(derivations: Vec<PlannedDerivation>) -> EvalResult {
     EvalResult::Planned {
         plan: Plan {
-            outputs: vec!["/nix/store/root".to_owned()],
+            outputs: root_outputs(),
             derivations,
             available: vec!["/nix/store/cached".to_owned()],
         },
@@ -106,14 +111,14 @@ fn a_chain_builds_in_dependency_order_and_finishes() {
     assert_eq!(
         finished(&actions, 7),
         Some(Outcome::Succeeded {
-            outputs: vec!["/nix/store/root".to_owned()],
-            fetch_from: Some(CACHE.to_owned()),
+            outputs: root_outputs(),
+            cache: CACHE.to_owned(),
         })
     );
 }
 
 #[test]
-fn an_empty_plan_finishes_without_fetching_from_the_cache() {
+fn an_empty_plan_finishes_at_once() {
     let mut s = Scheduler::new(CACHE.to_owned());
     s.add_worker(1, info("w", true, 1));
     let w = evaluating(&mut s, 1);
@@ -121,8 +126,8 @@ fn an_empty_plan_finishes_without_fetching_from_the_cache() {
     assert_eq!(
         finished(&actions, 1),
         Some(Outcome::Succeeded {
-            outputs: vec!["/nix/store/root".to_owned()],
-            fetch_from: None,
+            outputs: root_outputs(),
+            cache: CACHE.to_owned(),
         })
     );
 }

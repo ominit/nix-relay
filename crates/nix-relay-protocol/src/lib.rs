@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 pub const VERSION: u32 = 1;
@@ -14,6 +16,7 @@ pub enum BuildRequest {
         source_info: serde_json::Map<String, serde_json::Value>,
         subdir: String,
         attributes: Vec<Vec<String>>,
+        outputs: Option<String>,
         sources: Vec<StorePath>,
     },
 }
@@ -41,8 +44,8 @@ pub enum ClientEvent {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Outcome {
     Succeeded {
-        outputs: Vec<StorePath>,
-        fetch_from: Option<String>,
+        outputs: BTreeMap<String, StorePath>,
+        cache: String,
     },
     Failed {
         error: String,
@@ -136,7 +139,7 @@ pub enum BuildResult {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Plan {
-    pub outputs: Vec<StorePath>,
+    pub outputs: BTreeMap<String, StorePath>,
     pub derivations: Vec<PlannedDerivation>,
     pub available: Vec<StorePath>,
 }

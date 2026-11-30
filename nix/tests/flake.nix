@@ -19,10 +19,14 @@
     gcInput = mk "gc-input" [] {};
     gate = mk "gate" [gcInput] {requiredSystemFeatures = ["gc-gate"];};
     gated = mk "gated" [gate] {};
+    multi = mk "multi" [] {
+      outputs = ["out" "dev" "lib"];
+      args = ["-c" "echo ${nonce} > $out; echo dev > $dev; echo lib > $lib"];
+    };
     rev = mk "rev" [] {args = ["-c" "echo ${self.dirtyRev or self.rev or "none"} > $out"];};
   in {
     packages.${system} = {
-      inherit top broken gated rev;
+      inherit top broken gated multi rev;
       default = top;
     };
   };
