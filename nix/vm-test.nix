@@ -16,7 +16,7 @@
     };
 
     worker = {
-      imports = [common self.nixosModules.worker];
+      imports = [common self.nixosModules.default];
       services.nix-relay.worker = {
         enable = true;
         relay = "ws://cachehost:7375";
@@ -27,7 +27,7 @@
       name = "nix-relay";
       nodes = {
         cachehost = {
-          imports = [worker self.nixosModules.server];
+          imports = [worker];
           services.nix-relay.worker.cacheHost = true;
           services.nix-relay.server = {
             enable = true;
@@ -45,7 +45,7 @@
         };
 
         client = {
-          imports = [common self.nixosModules.nixr];
+          imports = [common self.nixosModules.default];
           programs.nixr = {
             enable = true;
             settings.relay = "ws://cachehost:7375";

@@ -1,5 +1,8 @@
 {self, ...}: {
-  flake.nixosModules = {
+  flake.nixosModules = rec {
+    nix-relay.imports = [server worker nixr];
+    default = nix-relay;
+
     server = {
       config,
       lib,
