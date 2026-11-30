@@ -179,13 +179,13 @@ async fn later_caches_are_checked_when_earlier_ones_miss() {
 #[test]
 fn cache_urls_keep_http_caches_once_without_query_or_trailing_slash() {
     let urls = cache_urls(
-        "http://mayohiga:5000/",
-        "http://mayohiga:5000 https://cache.nixos.org/?priority=40 file:///tmp/cache http://localhost:8080",
+        "http://cache.example.com:5000/",
+        "http://cache.example.com:5000 https://cache.nixos.org/?priority=40 file:///tmp/cache http://localhost:8080",
     );
     assert_eq!(
         urls,
         vec![
-            "http://mayohiga:5000",
+            "http://cache.example.com:5000",
             "https://cache.nixos.org",
             "http://localhost:8080"
         ]

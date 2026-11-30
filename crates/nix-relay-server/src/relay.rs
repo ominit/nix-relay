@@ -1,4 +1,11 @@
-use std::{collections::HashMap, time::Duration};
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
+};
 
 use axum::extract::ws::{Message, WebSocket};
 use futures_util::{
@@ -6,8 +13,8 @@ use futures_util::{
     stream::{SplitSink, SplitStream},
 };
 use nix_relay_protocol::{
-    BuildId, ClientEvent, ClientMessage, Outcome, RelayMessage, VERSION, WorkerInfo, WorkerMessage,
-    encode_frame,
+    BuildId, ClientEvent, ClientMessage, Outcome, PushId, RelayMessage, StorePath, UploadId,
+    VERSION, WorkerInfo, WorkerMessage, decode_frame, encode_frame,
 };
 use serde::{Serialize, de::DeserializeOwned};
 use tokio::sync::mpsc;
@@ -32,6 +39,10 @@ pub enum Event {
         id: WorkerId,
         message: WorkerMessage,
     },
+    WorkerData {
+        id: WorkerId,
+        data: Vec<u8>,
+    },
     WorkerLeft {
         id: WorkerId,
     },
@@ -52,22 +63,38 @@ pub enum Event {
     },
 }
 
+struct Connected {
+    name: String,
+    tx: mpsc::Sender<Outgoing>,
+    cache_host: bool,
+}
+
+struct Push {
+    worker: WorkerId,
+    push: PushId,
+    cache_host: WorkerId,
+}
+
 pub struct Relay {
     cache_url: String,
-    cache_store: String,
+    ids: Arc<AtomicU64>,
     scheduler: Scheduler,
-    workers: HashMap<WorkerId, (String, mpsc::Sender<Outgoing>)>,
+    workers: HashMap<WorkerId, Connected>,
     clients: HashMap<BuildId, mpsc::Sender<Outgoing>>,
+    pushes: HashMap<UploadId, Push>,
+    uploads: HashMap<(WorkerId, PushId), UploadId>,
 }
 
 impl Relay {
-    pub fn new(cache_url: String, cache_store: String) -> Self {
+    pub fn new(cache_url: String, ids: Arc<AtomicU64>) -> Self {
         Self {
             scheduler: Scheduler::new(cache_url.clone()),
             cache_url,
-            cache_store,
+            ids,
             workers: HashMap::new(),
             clients: HashMap::new(),
+            pushes: HashMap::new(),
+            uploads: HashMap::new(),
         }
     }
 
@@ -84,19 +111,42 @@ impl Relay {
                 tracing::info!(worker = %info.name, jobs = info.jobs, cache_host = info.cache_host, "worker joined");
                 let welcome = RelayMessage::Welcome {
                     cache_url: self.cache_url.clone(),
-                    cache_store: self.cache_store.clone(),
                 };
                 send(&tx, &welcome).await;
-                self.workers.insert(id, (info.name.clone(), tx));
+                self.workers.insert(
+                    id,
+                    Connected {
+                        name: info.name.clone(),
+                        tx,
+                        cache_host: info.cache_host,
+                    },
+                );
                 self.scheduler.add_worker(id, info)
             }
             Event::WorkerLeft { id } => {
-                if let Some((name, _)) = self.workers.remove(&id) {
-                    tracing::info!(worker = %name, "worker left");
+                let mut actions = self.drop_pushes(id);
+                if let Some(worker) = self.workers.remove(&id) {
+                    tracing::info!(worker = %worker.name, "worker left");
                 }
-                self.scheduler.remove_worker(id)
+                actions.extend(self.scheduler.remove_worker(id));
+                actions
             }
             Event::Worker { id, message } => self.worker_message(id, message),
+            Event::WorkerData { id, data } => {
+                if let Some((push, data)) = decode_frame(&data)
+                    && let Some(&upload) = self.uploads.get(&(id, push))
+                    && let Some(push) = self.pushes.get(&upload)
+                    && let Some(cache_host) = self.workers.get(&push.cache_host)
+                    && cache_host
+                        .tx
+                        .send(Outgoing::Binary(encode_frame(upload, data)))
+                        .await
+                        .is_err()
+                {
+                    tracing::debug!(upload, "cache host went away during a push");
+                }
+                Vec::new()
+            }
             Event::ClientJoined { build, tx } => {
                 self.clients.insert(build, tx);
                 Vec::new()
@@ -126,10 +176,10 @@ impl Relay {
             },
             Event::ClientData { build, data } => {
                 if let Some(worker) = self.scheduler.eval_worker(build)
-                    && let Some((_, tx)) = self.workers.get(&worker)
+                    && let Some(worker) = self.workers.get(&worker)
                 {
                     let frame = encode_frame(build, &data);
-                    if tx.send(Outgoing::Binary(frame)).await.is_err() {
+                    if worker.tx.send(Outgoing::Binary(frame)).await.is_err() {
                         tracing::debug!(build, "eval worker went away during upload");
                     }
                 }
@@ -150,15 +200,114 @@ impl Relay {
             }
             WorkerMessage::BuildLog { drv, line } => self.scheduler.build_log(&drv, &line),
             WorkerMessage::Built { drv, result } => self.scheduler.built(id, &drv, result),
+            WorkerMessage::Push { push, paths } => self.start_push(id, push, paths),
+            WorkerMessage::PushDone { push } => self
+                .uploads
+                .get(&(id, push))
+                .and_then(|&upload| {
+                    let push = self.pushes.get(&upload)?;
+                    Some(vec![Action::Worker(
+                        push.cache_host,
+                        RelayMessage::UploadDone { upload },
+                    )])
+                })
+                .unwrap_or_default(),
+            WorkerMessage::Missing { upload, paths } => match self.pushes.get(&upload) {
+                Some(push) if push.cache_host == id => vec![Action::Worker(
+                    push.worker,
+                    RelayMessage::Missing {
+                        push: push.push,
+                        paths,
+                    },
+                )],
+                Some(_) | None => Vec::new(),
+            },
+            WorkerMessage::Imported { upload, error } => {
+                match self.pushes.get(&upload) {
+                    Some(push) if push.cache_host == id => {}
+                    Some(_) | None => return Vec::new(),
+                }
+                self.finish_push(upload)
+                    .map(|push| {
+                        vec![Action::Worker(
+                            push.worker,
+                            RelayMessage::Pushed {
+                                push: push.push,
+                                error,
+                            },
+                        )]
+                    })
+                    .unwrap_or_default()
+            }
         }
+    }
+
+    fn start_push(&mut self, worker: WorkerId, push: PushId, paths: Vec<StorePath>) -> Vec<Action> {
+        let Some(cache_host) = self
+            .workers
+            .iter()
+            .filter(|(_, connected)| connected.cache_host)
+            .map(|(&id, _)| id)
+            .min()
+        else {
+            return vec![Action::Worker(
+                worker,
+                RelayMessage::Pushed {
+                    push,
+                    error: Some("no cache host is connected to the relay".to_owned()),
+                },
+            )];
+        };
+        let upload = self.ids.fetch_add(1, Ordering::Relaxed);
+        self.pushes.insert(
+            upload,
+            Push {
+                worker,
+                push,
+                cache_host,
+            },
+        );
+        self.uploads.insert((worker, push), upload);
+        vec![Action::Worker(
+            cache_host,
+            RelayMessage::Import { upload, paths },
+        )]
+    }
+
+    fn finish_push(&mut self, upload: UploadId) -> Option<Push> {
+        let push = self.pushes.remove(&upload)?;
+        self.uploads.remove(&(push.worker, push.push));
+        Some(push)
+    }
+
+    fn drop_pushes(&mut self, id: WorkerId) -> Vec<Action> {
+        let mut actions = Vec::new();
+        for (upload, push) in self
+            .pushes
+            .extract_if(|_, push| push.worker == id || push.cache_host == id)
+        {
+            self.uploads.remove(&(push.worker, push.push));
+            actions.push(if push.worker == id {
+                Action::Worker(push.cache_host, RelayMessage::UploadDone { upload })
+            } else {
+                Action::Worker(
+                    push.worker,
+                    RelayMessage::Pushed {
+                        push: push.push,
+                        error: Some("the cache host disconnected during the push".to_owned()),
+                    },
+                )
+            });
+        }
+        actions
     }
 
     async fn apply(&self, actions: Vec<Action>) {
         for action in actions {
             match action {
                 Action::Worker(id, message) => {
-                    if let Some((_, tx)) = self.workers.get(&id) {
-                        send(tx, &message).await;
+                    if let Some(worker) = self.workers.get(&id) {
+                        send(&worker.tx, &message).await;
                     }
                 }
                 Action::Client(build, event) => {
@@ -203,7 +352,11 @@ pub async fn serve_worker(socket: WebSocket, events: mpsc::Sender<Event>, id: Wo
             | WorkerMessage::EvalLog { .. }
             | WorkerMessage::Evaluated { .. }
             | WorkerMessage::BuildLog { .. }
-            | WorkerMessage::Built { .. },
+            | WorkerMessage::Built { .. }
+            | WorkerMessage::Push { .. }
+            | WorkerMessage::PushDone { .. }
+            | WorkerMessage::Missing { .. }
+            | WorkerMessage::Imported { .. },
         )
         | None => {
             tracing::warn!("worker connection closed before it registered");
@@ -220,17 +373,20 @@ pub async fn serve_worker(socket: WebSocket, events: mpsc::Sender<Event>, id: Wo
         return;
     }
     loop {
-        match read(&mut stream).await {
+        let event = match read(&mut stream).await {
             Read::Text(text) => match serde_json::from_str(&text) {
-                Ok(message) => {
-                    if events.send(Event::Worker { id, message }).await.is_err() {
-                        break;
-                    }
+                Ok(message) => Event::Worker { id, message },
+                Err(error) => {
+                    tracing::warn!(%error, "ignoring malformed worker message");
+                    continue;
                 }
-                Err(error) => tracing::warn!(%error, "ignoring malformed worker message"),
             },
-            Read::Binary(_) | Read::Other => {}
+            Read::Binary(data) => Event::WorkerData { id, data },
+            Read::Other => continue,
             Read::Closed => break,
+        };
+        if events.send(event).await.is_err() {
+            break;
         }
     }
     writer.abort();

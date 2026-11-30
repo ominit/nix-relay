@@ -311,7 +311,7 @@ fn a_client_leaving_during_evaluation_ends_its_upload_and_releases_roots() {
     assert_eq!(
         actions,
         vec![
-            Action::Worker(w, RelayMessage::UploadDone { build: 5 }),
+            Action::Worker(w, RelayMessage::UploadDone { upload: 5 }),
             Action::Worker(w, RelayMessage::Release { build: 5 }),
         ]
     );

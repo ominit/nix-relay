@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 pub const VERSION: u32 = 1;
 
 pub type BuildId = u64;
+pub type UploadId = u64;
+pub type PushId = u64;
 pub type StorePath = String;
 pub type DrvPath = String;
 
@@ -88,6 +90,21 @@ pub enum WorkerMessage {
         drv: DrvPath,
         result: BuildResult,
     },
+    Push {
+        push: PushId,
+        paths: Vec<StorePath>,
+    },
+    PushDone {
+        push: PushId,
+    },
+    Missing {
+        upload: UploadId,
+        paths: Vec<StorePath>,
+    },
+    Imported {
+        upload: UploadId,
+        error: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -95,14 +112,13 @@ pub enum WorkerMessage {
 pub enum RelayMessage {
     Welcome {
         cache_url: String,
-        cache_store: String,
     },
     Eval {
         build: BuildId,
         request: BuildRequest,
     },
     UploadDone {
-        build: BuildId,
+        upload: UploadId,
     },
     Build {
         job: Job,
@@ -113,6 +129,18 @@ pub enum RelayMessage {
     },
     Release {
         build: BuildId,
+    },
+    Import {
+        upload: UploadId,
+        paths: Vec<StorePath>,
+    },
+    Missing {
+        push: PushId,
+        paths: Vec<StorePath>,
+    },
+    Pushed {
+        push: PushId,
+        error: Option<String>,
     },
 }
 
@@ -155,16 +183,16 @@ pub struct PlannedDerivation {
     pub fetch: Vec<StorePath>,
 }
 
-pub fn encode_frame(build: BuildId, data: &[u8]) -> Vec<u8> {
+pub fn encode_frame(id: u64, data: &[u8]) -> Vec<u8> {
     let mut frame = Vec::with_capacity(8 + data.len());
-    frame.extend_from_slice(&build.to_be_bytes());
+    frame.extend_from_slice(&id.to_be_bytes());
     frame.extend_from_slice(data);
     frame
 }
 
-pub fn decode_frame(frame: &[u8]) -> Option<(BuildId, &[u8])> {
+pub fn decode_frame(frame: &[u8]) -> Option<(u64, &[u8])> {
     let (id, data) = frame.split_first_chunk::<8>()?;
-    Some((BuildId::from_be_bytes(*id), data))
+    Some((u64::from_be_bytes(*id), data))
 }
 
 pub fn store_path_name(path: &str) -> &str {

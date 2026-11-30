@@ -19,7 +19,7 @@ impl Config {
         let path = dir.join("nixr").join("config.toml");
         let text = std::fs::read_to_string(&path).wrap_err_with(|| {
             format!(
-                "reading {}, which needs at least `relay = \"ws://<host>:10004\"`",
+                "reading {}, which needs at least `relay = \"ws://<host>:7375\"`",
                 path.display()
             )
         })?;

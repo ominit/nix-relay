@@ -161,7 +161,12 @@ impl Scheduler {
 
     pub fn upload_done(&self, build: BuildId) -> Vec<Action> {
         self.eval_worker(build)
-            .map(|worker| vec![Action::Worker(worker, RelayMessage::UploadDone { build })])
+            .map(|worker| {
+                vec![Action::Worker(
+                    worker,
+                    RelayMessage::UploadDone { upload: build },
+                )]
+            })
             .unwrap_or_default()
     }
 
@@ -198,7 +203,10 @@ impl Scheduler {
         let mut holders = self.cache_hosts();
         if let Some(removed) = self.builds.remove(&build) {
             if let Phase::Evaluating(worker) = removed.phase {
-                actions.push(Action::Worker(worker, RelayMessage::UploadDone { build }));
+                actions.push(Action::Worker(
+                    worker,
+                    RelayMessage::UploadDone { upload: build },
+                ));
                 holders.insert(worker);
             }
             self.detach(build);

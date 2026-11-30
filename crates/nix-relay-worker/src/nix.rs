@@ -1,14 +1,47 @@
 use std::process::Stdio;
 
 use color_eyre::eyre::{Result, WrapErr, bail};
-use nix_relay_protocol::WorkerMessage;
+use nix_relay_protocol::{WorkerMessage, encode_frame};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, BufReader},
     process::Command,
     sync::mpsc,
 };
 
-pub type Outbox = mpsc::Sender<WorkerMessage>;
+#[derive(Debug)]
+pub enum Outgoing {
+    Message(WorkerMessage),
+    Frame(Vec<u8>),
+}
+
+#[derive(Clone)]
+pub struct Outbox(mpsc::Sender<Outgoing>);
+
+impl Outbox {
+    pub const fn new(tx: mpsc::Sender<Outgoing>) -> Self {
+        Self(tx)
+    }
+
+    pub async fn send(&self, message: WorkerMessage) -> Result<()> {
+        self.0
+            .send(Outgoing::Message(message))
+            .await
+            .wrap_err("the relay connection closed")
+    }
+
+    pub fn try_send(&self, message: WorkerMessage) {
+        if self.0.try_send(Outgoing::Message(message)).is_err() {
+            tracing::debug!("could not queue a message for the relay");
+        }
+    }
+
+    pub async fn frame(&self, id: u64, data: &[u8]) -> Result<()> {
+        self.0
+            .send(Outgoing::Frame(encode_frame(id, data)))
+            .await
+            .wrap_err("the relay connection closed")
+    }
+}
 
 pub fn command(program: &str) -> Command {
     let mut command = Command::new(program);

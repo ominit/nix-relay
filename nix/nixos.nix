@@ -18,18 +18,13 @@
         };
         port = lib.mkOption {
           type = lib.types.port;
-          default = 10004;
+          default = 7375;
           description = "Port to listen on.";
         };
         cacheUrl = lib.mkOption {
           type = lib.types.str;
-          example = "http://mayohiga:10002";
+          example = "http://cache.example.com:5000";
           description = "HTTP binary cache that serves the cache host's store. Workers and nixr fetch built paths from it.";
-        };
-        cacheStore = lib.mkOption {
-          type = lib.types.str;
-          example = "ssh-ng://mayohiga";
-          description = "Store that workers other than the cache host push outputs and derivations to. Workers push unsigned paths, so the user they connect as must be in the cache host's trusted-users.";
         };
       };
 
@@ -46,8 +41,6 @@
               "[::]:${toString cfg.port}"
               "--cache-url"
               cfg.cacheUrl
-              "--cache-store"
-              cfg.cacheStore
             ];
             DynamicUser = true;
             Restart = "always";
@@ -75,13 +68,13 @@
         };
         relay = lib.mkOption {
           type = lib.types.str;
-          example = "ws://mayohiga:10004";
+          example = "ws://relay.example.com:7375";
           description = "WebSocket URL of the relay.";
         };
         cacheHost = lib.mkOption {
           type = lib.types.bool;
           default = false;
-          description = "Whether the relay's cache serves this machine's store. The cache host evaluates builds and skips copying paths to and from the cache.";
+          description = "Whether the relay's cache serves this machine's store. The cache host evaluates builds, imports the paths other workers build and skips copying paths to and from the cache.";
         };
       };
 
@@ -91,7 +84,7 @@
           wantedBy = ["multi-user.target"];
           wants = ["network-online.target"];
           after = ["network-online.target"];
-          path = [config.nix.package pkgs.openssh];
+          path = [config.nix.package];
           serviceConfig = {
             ExecStart = lib.escapeShellArgs ([
                 "${cfg.package}/bin/nix-relay-worker"

@@ -29,12 +29,10 @@ use crate::relay::{Event, Relay};
     about = "Relay that hands Nix builds from nixr to connected workers"
 )]
 struct Args {
-    #[arg(long, default_value = "[::]:10004")]
+    #[arg(long, default_value = "[::]:7375")]
     listen: SocketAddr,
     #[arg(long)]
     cache_url: String,
-    #[arg(long)]
-    cache_store: String,
 }
 
 #[derive(Clone)]
@@ -59,13 +57,11 @@ async fn main() -> Result<()> {
         .init();
     let args = Args::parse();
 
+    let ids = Arc::new(AtomicU64::new(1));
     let (events, rx) = mpsc::channel(1024);
-    tokio::spawn(Relay::new(args.cache_url, args.cache_store).run(rx));
+    tokio::spawn(Relay::new(args.cache_url, ids.clone()).run(rx));
 
-    let state = AppState {
-        events,
-        ids: Arc::new(AtomicU64::new(1)),
-    };
+    let state = AppState { events, ids };
     let app = Router::new()
         .route("/worker", get(worker))
         .route("/client", get(client))

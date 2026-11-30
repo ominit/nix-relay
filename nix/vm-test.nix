@@ -23,38 +23,29 @@
       imports = [common self.nixosModules.worker];
       services.nix-relay.worker = {
         enable = true;
-        relay = "ws://mayohiga:10004";
+        relay = "ws://cachehost:7375";
       };
     };
   in {
     checks.vm = pkgs.testers.runNixOSTest {
       name = "nix-relay";
       nodes = {
-        mayohiga = {
+        cachehost = {
           imports = [worker self.nixosModules.server];
           services.nix-relay.worker.cacheHost = true;
           services.nix-relay.server = {
             enable = true;
-            cacheUrl = "http://mayohiga:5000";
-            cacheStore = "ssh-ng://relay@mayohiga";
+            cacheUrl = "http://cachehost:5000";
           };
           services.harmonia.cache = {
             enable = true;
             signKeyPaths = [cacheSecretKey];
           };
-          services.openssh.enable = true;
-          users.users.relay.isNormalUser = true;
-          nix.settings.trusted-users = ["relay"];
         };
 
         builder = {
           imports = [worker];
           nix.settings.system-features = ["gc-gate"];
-          programs.ssh.extraConfig = ''
-            Host mayohiga
-              StrictHostKeyChecking no
-              UserKnownHostsFile /dev/null
-          '';
         };
 
         client = {
@@ -66,24 +57,17 @@
       testScript = ''
         start_all()
 
-        builder.wait_for_unit("multi-user.target")
-        builder.succeed("mkdir -p /root/.ssh && ssh-keygen -q -t ed25519 -N ''' -f /root/.ssh/id_ed25519")
-        key = builder.succeed("cat /root/.ssh/id_ed25519.pub").strip()
-        mayohiga.wait_for_unit("sshd.service")
-        mayohiga.succeed(f"install -d -o relay -m 700 /home/relay/.ssh && echo '{key}' > /home/relay/.ssh/authorized_keys && chown relay /home/relay/.ssh/authorized_keys")
-        builder.succeed("ssh -n relay@mayohiga true")
-
-        mayohiga.wait_for_unit("harmonia.socket")
-        mayohiga.wait_for_unit("nix-relay-server.service")
-        mayohiga.wait_until_succeeds("journalctl -u nix-relay-server | grep -q 'worker joined.*worker=mayohiga'")
-        mayohiga.wait_until_succeeds("journalctl -u nix-relay-server | grep -q 'worker joined.*worker=builder'")
+        cachehost.wait_for_unit("harmonia.socket")
+        cachehost.wait_for_unit("nix-relay-server.service")
+        cachehost.wait_until_succeeds("journalctl -u nix-relay-server | grep -q 'worker joined.*worker=cachehost'")
+        cachehost.wait_until_succeeds("journalctl -u nix-relay-server | grep -q 'worker joined.*worker=builder'")
 
         client.wait_for_unit("multi-user.target")
         client.succeed(
             "mkdir -p /root/proj /root/.config/nixr",
             "cp ${./tests/flake.nix} /root/proj/flake.nix",
             "echo first > /root/proj/nonce",
-            "printf 'relay = \"ws://mayohiga:10004\"\\n' > /root/.config/nixr/config.toml",
+            "printf 'relay = \"ws://cachehost:7375\"\\n' > /root/.config/nixr/config.toml",
         )
 
         with subtest("a build spreads over both workers and lands on the client"):
@@ -91,14 +75,14 @@
             print(out)
             assert "uploading" in out, "the cache host should have asked for the flake source"
             assert "building 6 derivations" in out
-            assert "on builder" in out and "on mayohiga" in out, "both workers should have built something"
-            assert "building local on mayohiga" in out, "preferLocalBuild derivations belong on the cache host"
+            assert "on builder" in out and "on cachehost" in out, "both workers should have built something"
+            assert "building local on cachehost" in out, "preferLocalBuild derivations belong on the cache host"
             client.succeed("grep -q '^first ' /root/proj/result")
 
         with subtest("outputs built by the builder are in the cache host's store"):
             top = client.succeed("readlink /root/proj/result").strip()
-            mayohiga.succeed(f"nix-store --check-validity {top}")
-            mayohiga.succeed(f"nix-store --check-validity $(nix-store -qR {top})")
+            cachehost.succeed(f"nix-store --check-validity {top}")
+            cachehost.succeed(f"nix-store --check-validity $(nix-store -qR {top})")
 
         with subtest("a second build finds everything cached"):
             out = client.succeed("cd /root/proj && rm result && nixr build .#top 2>&1")
@@ -113,19 +97,19 @@
             assert "broken.drv failed on" in out
 
         with subtest("garbage collection on the cache host keeps what a running build needs"):
-            roots = "/nix/var/nix/gcroots/nix-relay/mayohiga/builds"
+            roots = "/nix/var/nix/gcroots/nix-relay/cachehost/builds"
             builder.succeed("systemctl stop nix-relay-worker")
             client.succeed("systemd-run --unit gated --working-directory /root/proj -E HOME=/root -E PATH=$PATH sh -c 'nixr build .#gated > /tmp/gated.log 2>&1; echo $? > /tmp/gated.status'")
             client.wait_until_succeeds("grep -q 'built gc-input' /tmp/gated.log")
-            mayohiga.succeed("systemctl restart nix-relay-worker")
-            mayohiga.wait_until_succeeds(f"ls {roots}/*/*-gate.drv")
-            mayohiga.succeed("nix-store --gc")
+            cachehost.succeed("systemctl restart nix-relay-worker")
+            cachehost.wait_until_succeeds(f"ls {roots}/*/*-gate.drv")
+            cachehost.succeed("nix-store --gc")
             builder.succeed("systemctl start nix-relay-worker")
             client.wait_until_succeeds("test -e /tmp/gated.status")
             print(client.succeed("cat /tmp/gated.log"))
             client.succeed("test $(cat /tmp/gated.status) = 0")
             client.succeed("grep -q '^first ' /root/proj/result")
-            mayohiga.wait_until_succeeds(f"test -z \"$(ls -A {roots})\"")
+            cachehost.wait_until_succeeds(f"test -z \"$(ls -A {roots})\"")
 
         with subtest("outputs and result links match a local nix build"):
             client.succeed("cd /root/proj && rm -f result* && nixr build .#multi")

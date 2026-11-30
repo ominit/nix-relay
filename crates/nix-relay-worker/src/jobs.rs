@@ -1,11 +1,22 @@
-use std::process::Stdio;
+use std::{
+    collections::HashMap,
+    process::Stdio,
+    sync::{
+        Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
+};
 
 use color_eyre::eyre::{Result, WrapErr, bail};
 use nix_relay_protocol::{
-    BuildId, BuildRequest, BuildResult, EvalResult, Job, Plan, WorkerMessage, nix_string,
+    BuildId, BuildRequest, BuildResult, EvalResult, Job, Plan, PushId, StorePath, UploadId,
+    WorkerMessage, nix_string,
 };
 use serde_json::{Map, Value, json};
-use tokio::{io::AsyncWriteExt, sync::mpsc};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    sync::mpsc,
+};
 
 use crate::{
     nix::{self, Outbox},
@@ -13,16 +24,135 @@ use crate::{
     roots::Roots,
 };
 
+const CHUNK: usize = 256 * 1024;
+
+pub enum PushReply {
+    Missing(Vec<StorePath>),
+    Pushed(Option<String>),
+}
+
 pub struct Context {
     pub out: Outbox,
     pub cache_url: String,
-    pub cache_store: String,
     pub cache_host: bool,
     pub planner: Planner,
     pub roots: Roots,
+    pub pushes: Mutex<HashMap<PushId, mpsc::Sender<PushReply>>>,
+    pub next_push: AtomicU64,
+}
+
+struct PendingPush<'a> {
+    ctx: &'a Context,
+    push: PushId,
+    replies: mpsc::Receiver<PushReply>,
+    pushed: bool,
+}
+
+impl PendingPush<'_> {
+    async fn reply(&mut self) -> Result<PushReply> {
+        match self.replies.recv().await {
+            Some(reply) => {
+                self.pushed = matches!(reply, PushReply::Pushed(_));
+                Ok(reply)
+            }
+            None => bail!("the relay connection closed during the push"),
+        }
+    }
+}
+
+impl Drop for PendingPush<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut pushes) = self.ctx.pushes.lock() {
+            pushes.remove(&self.push);
+        }
+        if !self.pushed {
+            self.ctx
+                .out
+                .try_send(WorkerMessage::PushDone { push: self.push });
+        }
+    }
 }
 
 impl Context {
+    pub fn reply(&self, push: PushId, reply: PushReply) {
+        let tx = self
+            .pushes
+            .lock()
+            .ok()
+            .and_then(|pushes| pushes.get(&push).cloned());
+        if let Some(tx) = tx
+            && tx.try_send(reply).is_err()
+        {
+            tracing::debug!(push, "dropped a reply for a push nobody waits on");
+        }
+    }
+
+    async fn push(&self, paths: &[String]) -> Result<()> {
+        let mut command = nix::command("nix-store");
+        command.args(["--query", "--requisites"]).args(paths);
+        let closure: Vec<String> = nix::output(command)
+            .await?
+            .lines()
+            .map(str::to_owned)
+            .collect();
+
+        let push = self.next_push.fetch_add(1, Ordering::Relaxed);
+        let (tx, replies) = mpsc::channel(2);
+        if let Ok(mut pushes) = self.pushes.lock() {
+            pushes.insert(push, tx);
+        }
+        let mut pending = PendingPush {
+            ctx: self,
+            push,
+            replies,
+            pushed: false,
+        };
+
+        self.out
+            .send(WorkerMessage::Push {
+                push,
+                paths: closure,
+            })
+            .await?;
+        let missing = match pending.reply().await? {
+            PushReply::Missing(paths) => paths,
+            PushReply::Pushed(error) => return pushed(error),
+        };
+        if !missing.is_empty() {
+            let exported = export(&self.out, push, &missing).await;
+            self.out.send(WorkerMessage::PushDone { push }).await?;
+            exported?;
+        }
+        match pending.reply().await? {
+            PushReply::Pushed(error) => pushed(error),
+            PushReply::Missing(_) => bail!("the relay asked twice which paths are missing"),
+        }
+    }
+
+    pub async fn import_push(
+        &self,
+        upload: UploadId,
+        paths: &[String],
+        data: mpsc::Receiver<Vec<u8>>,
+    ) -> Option<String> {
+        let result = async {
+            let missing = invalid_paths(paths).await?;
+            let any = !missing.is_empty();
+            self.out
+                .send(WorkerMessage::Missing {
+                    upload,
+                    paths: missing,
+                })
+                .await?;
+            if any {
+                import(data).await?;
+            }
+            Ok::<_, color_eyre::Report>(())
+        }
+        .await;
+        result.err().map(|error| format!("{error:#}"))
+    }
+
     pub async fn eval(
         &self,
         build: BuildId,
@@ -102,13 +232,10 @@ impl Context {
         let plan = self.planner.plan(roots).await?;
 
         if !self.cache_host && !plan.derivations.is_empty() {
-            let mut command = nix::command("nix");
-            command
-                .args(["copy", "--no-check-sigs", "--to", &self.cache_store])
-                .args(plan.derivations.iter().map(|d| d.drv.as_str()));
-            nix::output(command)
+            let derivations: Vec<String> = plan.derivations.iter().map(|d| d.drv.clone()).collect();
+            self.push(&derivations)
                 .await
-                .wrap_err("pushing derivations to the cache")?;
+                .wrap_err("pushing derivations to the cache host")?;
         }
         Ok(plan)
     }
@@ -172,13 +299,9 @@ impl Context {
         .await?;
 
         if !self.cache_host {
-            let mut command = nix::command("nix");
-            command
-                .args(["copy", "--no-check-sigs", "--to", &self.cache_store])
-                .args(&job.outputs);
-            nix::output(command)
+            self.push(&job.outputs)
                 .await
-                .wrap_err("pushing outputs to the cache")?;
+                .wrap_err("pushing outputs to the cache host")?;
         }
         Ok(())
     }
@@ -236,6 +359,37 @@ async fn import(mut upload: mpsc::Receiver<Vec<u8>>) -> Result<()> {
     let status = child.wait().await?;
     if !status.success() {
         bail!("nix-store --import failed with {status}");
+    }
+    Ok(())
+}
+
+fn pushed(error: Option<String>) -> Result<()> {
+    match error {
+        Some(error) => bail!("the cache host could not import the paths: {error}"),
+        None => Ok(()),
+    }
+}
+
+async fn export(out: &Outbox, push: PushId, paths: &[String]) -> Result<()> {
+    let mut child = nix::command("nix-store")
+        .arg("--export")
+        .args(paths)
+        .stdout(Stdio::piped())
+        .spawn()
+        .wrap_err("starting nix-store --export")?;
+    if let Some(mut stdout) = child.stdout.take() {
+        let mut buf = vec![0; CHUNK];
+        loop {
+            let read = stdout.read(&mut buf).await?;
+            match buf.get(..read) {
+                Some(chunk) if !chunk.is_empty() => out.frame(push, chunk).await?,
+                Some(_) | None => break,
+            }
+        }
+    }
+    let status = child.wait().await?;
+    if !status.success() {
+        bail!("nix-store --export failed with {status}");
     }
     Ok(())
 }
