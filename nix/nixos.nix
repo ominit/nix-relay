@@ -9,8 +9,7 @@
     }: let
       cfg = config.services.nix-relay;
       packages = self.packages.${pkgs.stdenv.hostPlatform.system};
-      settingsFormat = pkgs.formats.toml {};
-      nixrConfig = settingsFormat.generate "nixr.toml" cfg.nixr.settings;
+      nixrConfig = (pkgs.formats.toml {}).generate "nixr.toml" {inherit (cfg) relay;};
     in {
       options.services.nix-relay = {
         relay = lib.mkOption {
@@ -47,12 +46,6 @@
             defaultText = lib.literalExpression "inputs.nix-relay.packages.\${pkgs.stdenv.hostPlatform.system}.nix-relay-worker";
             description = "The nix-relay-worker package to run.";
           };
-          cacheHost = lib.mkOption {
-            type = lib.types.bool;
-            default = cfg.server.enable;
-            defaultText = lib.literalExpression "config.services.nix-relay.server.enable";
-            description = "Whether the relay's cache serves this machine's store. The cache host evaluates builds, imports the paths other workers build and skips copying paths to and from the cache.";
-          };
         };
 
         nixr = {
@@ -62,24 +55,6 @@
             default = packages.nixr;
             defaultText = lib.literalExpression "inputs.nix-relay.packages.\${pkgs.stdenv.hostPlatform.system}.nixr";
             description = "The nixr package to wrap.";
-          };
-          settings = lib.mkOption {
-            type = lib.types.submodule {
-              freeformType = settingsFormat.type;
-              options.relay = lib.mkOption {
-                type = lib.types.str;
-                default = cfg.relay;
-                defaultText = lib.literalExpression "config.services.nix-relay.relay";
-                description = "WebSocket URL of the relay.";
-              };
-            };
-            default = {};
-            description = "Contents of nixr's config.toml. The installed nixr reads it from the Nix store through `--config`.";
-          };
-          finalPackage = lib.mkOption {
-            type = lib.types.package;
-            readOnly = true;
-            description = "nixr wrapped to use the generated config.toml.";
           };
         };
       };
@@ -120,7 +95,7 @@
                   "--relay"
                   cfg.relay
                 ]
-                ++ lib.optional cfg.worker.cacheHost "--cache-host"
+                ++ lib.optional cfg.server.enable "--cache-host"
               );
               Restart = "always";
               RestartSec = 5;
@@ -129,16 +104,16 @@
         })
 
         (lib.mkIf cfg.nixr.enable {
-          services.nix-relay.nixr.finalPackage = pkgs.symlinkJoin {
-            name = "nixr-${cfg.nixr.package.version or "wrapped"}";
-            paths = [cfg.nixr.package];
-            nativeBuildInputs = [pkgs.makeWrapper];
-            postBuild = ''
-              wrapProgram $out/bin/nixr --add-flags ${lib.escapeShellArg "--config ${nixrConfig}"}
-            '';
-            meta.mainProgram = "nixr";
-          };
-          environment.systemPackages = [cfg.nixr.finalPackage];
+          environment.systemPackages = [
+            (pkgs.symlinkJoin {
+              name = "nixr-${cfg.nixr.package.version or "wrapped"}";
+              paths = [cfg.nixr.package];
+              nativeBuildInputs = [pkgs.makeWrapper];
+              postBuild = ''
+                wrapProgram $out/bin/nixr --add-flags ${lib.escapeShellArg "--config ${nixrConfig}"}
+              '';
+            })
+          ];
         })
       ];
     };
