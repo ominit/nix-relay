@@ -1,8 +1,12 @@
 use std::collections::BTreeMap;
 
+use hmac::{Hmac, KeyInit, Mac};
 use serde::{Deserialize, Serialize};
+use sha2::Sha256;
 
 pub const VERSION: u32 = 1;
+
+const MACHINE_KEY: &[u8] = b"nix-relay machine";
 
 pub type BuildId = u64;
 pub type UploadId = u64;
@@ -30,7 +34,7 @@ pub enum BuildRequest {
 pub enum ClientMessage {
     Submit {
         version: u32,
-        host: String,
+        machine: String,
         request: BuildRequest,
     },
     UploadDone,
@@ -110,6 +114,7 @@ pub enum Outcome {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkerInfo {
     pub name: String,
+    pub machine: String,
     pub systems: Vec<String>,
     pub features: Vec<String>,
     pub jobs: usize,
@@ -270,6 +275,19 @@ pub fn encode_frame(id: u64, data: &[u8]) -> Vec<u8> {
 pub fn decode_frame(frame: &[u8]) -> Option<(u64, &[u8])> {
     let (id, data) = frame.split_first_chunk::<8>()?;
     Some((u64::from_be_bytes(*id), data))
+}
+
+pub fn machine_id() -> std::io::Result<String> {
+    let id = std::fs::read_to_string("/etc/machine-id")?;
+    let mut mac = Hmac::<Sha256>::new_from_slice(id.trim().as_bytes())
+        .map_err(|error| std::io::Error::other(error.to_string()))?;
+    mac.update(MACHINE_KEY);
+    Ok(mac
+        .finalize()
+        .into_bytes()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect())
 }
 
 pub fn hostname() -> std::io::Result<String> {

@@ -5,6 +5,7 @@ const CACHE: &str = "http://cache";
 fn info(name: &str, jobs: usize) -> WorkerInfo {
     WorkerInfo {
         name: name.to_owned(),
+        machine: name.to_owned(),
         systems: vec!["x86_64-linux".to_owned()],
         features: vec!["big-parallel".to_owned()],
         jobs,

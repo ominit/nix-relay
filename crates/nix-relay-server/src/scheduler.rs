@@ -91,13 +91,13 @@ impl Scheduler {
         }
     }
 
-    pub fn is_cache_host(&self, name: &str) -> bool {
-        name == self.cache_host
+    pub fn is_cache_host(&self, machine: &str) -> bool {
+        machine == self.cache_host
     }
 
     pub fn add_worker(&mut self, id: WorkerId, info: WorkerInfo) -> Vec<Action> {
         let mut actions = Vec::new();
-        let cache_host = self.is_cache_host(&info.name);
+        let cache_host = self.is_cache_host(&info.machine);
         if cache_host {
             for (&build, paths) in &self.protected {
                 actions.push(Action::Worker(

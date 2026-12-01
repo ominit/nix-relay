@@ -9,7 +9,7 @@ use std::{io::IsTerminal, path::PathBuf, time::Duration};
 
 use clap::Parser;
 use color_eyre::eyre::{Result, WrapErr};
-use nix_relay_protocol::{WorkerInfo, hostname};
+use nix_relay_protocol::{WorkerInfo, hostname, machine_id};
 use tracing_subscriber::EnvFilter;
 
 use crate::session::Settings;
@@ -44,6 +44,7 @@ async fn main() -> Result<()> {
             .unwrap_or_else(|| PathBuf::from("/nix/var/nix/gcroots/nix-relay").join(&name)),
         info: WorkerInfo {
             name,
+            machine: machine_id().wrap_err("reading /etc/machine-id")?,
             systems: systems().await?,
             features: nix::config("system-features")
                 .await?

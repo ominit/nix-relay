@@ -70,13 +70,14 @@ pub enum Event {
 
 struct Connected {
     name: String,
+    machine: String,
     tx: mpsc::Sender<Outgoing>,
     cache_host: bool,
 }
 
 struct Client {
     tx: mpsc::Sender<Outgoing>,
-    host: Option<String>,
+    machine: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -191,7 +192,7 @@ impl Relay {
     async fn handle(&mut self, event: Event) -> Vec<Action> {
         match event {
             Event::WorkerJoined { id, info, tx } => {
-                let cache_host = self.scheduler.is_cache_host(&info.name);
+                let cache_host = self.scheduler.is_cache_host(&info.machine);
                 tracing::info!(worker = %info.name, jobs = info.jobs, cache_host, "worker joined");
                 let welcome = RelayMessage::Welcome {
                     cache_url: self.cache_url.clone(),
@@ -202,6 +203,7 @@ impl Relay {
                     id,
                     Connected {
                         name: info.name.clone(),
+                        machine: info.machine.clone(),
                         tx,
                         cache_host,
                     },
@@ -228,7 +230,7 @@ impl Relay {
                 Vec::new()
             }
             Event::ClientJoined { build, tx } => {
-                self.clients.insert(build, Client { tx, host: None });
+                self.clients.insert(build, Client { tx, machine: None });
                 Vec::new()
             }
             Event::ClientLeft { build } => {
@@ -280,7 +282,7 @@ impl Relay {
         match message {
             ClientMessage::Submit {
                 version,
-                host,
+                machine,
                 request,
             } => {
                 if version != VERSION {
@@ -294,9 +296,9 @@ impl Relay {
                         },
                     )];
                 }
-                tracing::info!(build, %host, ?request, "build submitted");
+                tracing::info!(build, ?request, "build submitted");
                 if let Some(client) = self.clients.get_mut(&build) {
-                    client.host = Some(host);
+                    client.machine = Some(machine);
                 }
                 self.scheduler.submit(build, request)
             }
@@ -353,18 +355,19 @@ impl Relay {
     fn holders(&self, build: BuildId) -> Vec<Holder> {
         let mut workers: Vec<(&WorkerId, &Connected)> = self.workers.iter().collect();
         workers.sort_by_key(|&(&id, _)| id);
-        let mut hosts = HashSet::new();
+        let mut machines = HashSet::new();
         let mut holders = Vec::new();
         for (&id, worker) in workers {
-            if !worker.cache_host && hosts.insert(worker.name.as_str()) {
+            if !worker.cache_host && machines.insert(worker.machine.as_str()) {
                 holders.push(Holder::Worker(id));
             }
         }
         if let Some(Client {
-            host: Some(host), ..
+            machine: Some(machine),
+            ..
         }) = self.clients.get(&build)
-            && !self.scheduler.is_cache_host(host)
-            && hosts.insert(host.as_str())
+            && !self.scheduler.is_cache_host(machine)
+            && machines.insert(machine.as_str())
         {
             holders.push(Holder::Client(build));
         }

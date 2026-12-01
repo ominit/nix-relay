@@ -6,7 +6,7 @@ use std::{
 use color_eyre::eyre::{Result, WrapErr, bail};
 use futures_util::{Sink, SinkExt, Stream, StreamExt};
 use nix_relay_protocol::{
-    BuildRequest, ClientEvent, ClientMessage, Outcome, VERSION, hostname, store_path_name,
+    BuildRequest, ClientEvent, ClientMessage, Outcome, VERSION, machine_id, store_path_name,
 };
 use tokio::{io::AsyncReadExt, process::Command};
 use tokio_tungstenite::{
@@ -27,7 +27,7 @@ pub async fn remote(relay: &str, request: BuildRequest) -> Result<Outcome> {
         &mut sink,
         &ClientMessage::Submit {
             version: VERSION,
-            host: hostname().wrap_err("reading the hostname")?,
+            machine: machine_id().wrap_err("reading /etc/machine-id")?,
             request,
         },
     )

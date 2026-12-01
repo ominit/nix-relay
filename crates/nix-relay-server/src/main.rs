@@ -18,7 +18,7 @@ use axum::{
 };
 use clap::Parser;
 use color_eyre::eyre::{Result, WrapErr};
-use nix_relay_protocol::hostname;
+use nix_relay_protocol::machine_id;
 use tokio::sync::mpsc;
 use tracing_subscriber::EnvFilter;
 
@@ -63,7 +63,7 @@ async fn main() -> Result<()> {
     tokio::spawn(
         Relay::new(
             args.cache_url,
-            hostname().wrap_err("reading the hostname")?,
+            machine_id().wrap_err("reading /etc/machine-id")?,
             ids.clone(),
             events.downgrade(),
         )
