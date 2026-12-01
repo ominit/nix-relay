@@ -1034,6 +1034,17 @@ rec {
         ];
 
       };
+      "cmov" = rec {
+        crateName = "cmov";
+        version = "0.5.4";
+        edition = "2024";
+        sha256 = "0yh22sqdvcdrfbhvnja4kaq5dyklpb4s70w5r6rplfdw4jna17hc";
+        license = "Apache-2.0 OR MIT";
+        authors = [
+          "RustCrypto Developers"
+        ];
+
+      };
       "color-eyre" = rec {
         crateName = "color-eyre";
         version = "0.6.5";
@@ -1400,6 +1411,25 @@ rec {
           "zeroize" = [ "hybrid-array/zeroize" ];
         };
       };
+      "ctutils" = rec {
+        crateName = "ctutils";
+        version = "0.4.8";
+        edition = "2024";
+        sha256 = "0ks7pq37idp67pdiwkm1dq6m65rlpb5xh5w7g998msh6gbfg86i6";
+        license = "Apache-2.0 OR MIT";
+        authors = [
+          "RustCrypto Developers"
+        ];
+        dependencies = [
+          {
+            name = "cmov";
+            packageId = "cmov";
+          }
+        ];
+        features = {
+          "subtle" = [ "dep:subtle" ];
+        };
+      };
       "data-encoding" = rec {
         crateName = "data-encoding";
         version = "2.11.1";
@@ -1473,6 +1503,11 @@ rec {
             packageId = "crypto-common 0.2.2";
             rename = "common";
           }
+          {
+            name = "ctutils";
+            packageId = "ctutils";
+            optional = true;
+          }
         ];
         features = {
           "blobby" = [ "dep:blobby" ];
@@ -1485,7 +1520,7 @@ rec {
           "rand_core" = [ "common/rand_core" ];
           "zeroize" = [ "dep:zeroize" "block-buffer?/zeroize" ];
         };
-        resolvedDefaultFeatures = [ "alloc" "block-api" "default" "oid" ];
+        resolvedDefaultFeatures = [ "alloc" "block-api" "default" "mac" "oid" ];
       };
       "displaydoc" = rec {
         crateName = "displaydoc";
@@ -2268,6 +2303,33 @@ rec {
         sha256 = "1sjmpsdl8czyh9ywl3qcsfsq9a307dg4ni2vnlwgnzzqhc4y0113";
         license = "MIT OR Apache-2.0";
 
+      };
+      "hmac" = rec {
+        crateName = "hmac";
+        version = "0.13.0";
+        edition = "2024";
+        sha256 = "0gw6avmix6ah63lf70dapxhml4dlcakl9f2lnm6b0hdf6abvq0v3";
+        license = "MIT OR Apache-2.0";
+        authors = [
+          "RustCrypto Developers"
+        ];
+        dependencies = [
+          {
+            name = "digest";
+            packageId = "digest 0.11.3";
+            features = [ "mac" ];
+          }
+        ];
+        devDependencies = [
+          {
+            name = "digest";
+            packageId = "digest 0.11.3";
+            features = [ "dev" ];
+          }
+        ];
+        features = {
+          "zeroize" = [ "digest/zeroize" ];
+        };
       };
       "http" = rec {
         crateName = "http";
@@ -3656,6 +3718,10 @@ rec {
         license = "Apache-2.0";
         dependencies = [
           {
+            name = "hmac";
+            packageId = "hmac";
+          }
+          {
             name = "serde";
             packageId = "serde";
             features = [ "derive" ];
@@ -3663,6 +3729,10 @@ rec {
           {
             name = "serde_json";
             packageId = "serde_json";
+          }
+          {
+            name = "sha2";
+            packageId = "sha2";
           }
         ];
 
@@ -5874,6 +5944,45 @@ rec {
             name = "cpufeatures";
             packageId = "cpufeatures 0.3.1";
             target = { target, features }: (("aarch64" == target."arch" or null) || ("x86" == target."arch" or null) || ("x86_64" == target."arch" or null));
+          }
+          {
+            name = "digest";
+            packageId = "digest 0.11.3";
+          }
+        ];
+        devDependencies = [
+          {
+            name = "digest";
+            packageId = "digest 0.11.3";
+            features = [ "dev" ];
+          }
+        ];
+        features = {
+          "alloc" = [ "digest/alloc" ];
+          "default" = [ "alloc" "oid" ];
+          "oid" = [ "digest/oid" ];
+          "zeroize" = [ "digest/zeroize" ];
+        };
+        resolvedDefaultFeatures = [ "alloc" "default" "oid" ];
+      };
+      "sha2" = rec {
+        crateName = "sha2";
+        version = "0.11.1";
+        edition = "2024";
+        sha256 = "06ddr559jvwx17d7847l6i1g4hrlwy39j0yimjwwfskxxfdhdms7";
+        license = "MIT OR Apache-2.0";
+        authors = [
+          "RustCrypto Developers"
+        ];
+        dependencies = [
+          {
+            name = "cfg-if";
+            packageId = "cfg-if";
+          }
+          {
+            name = "cpufeatures";
+            packageId = "cpufeatures 0.3.1";
+            target = { target, features }: (("aarch64" == target."arch" or null) || ("x86_64" == target."arch" or null) || ("x86" == target."arch" or null));
           }
           {
             name = "digest";
