@@ -4,15 +4,12 @@ help:
 update-rust-deps:
     cargo upgrade
     cargo update
-    just generate-cargo-nix
+    nix fmt
 
 update-rust-deps-full:
     cargo upgrade --incompatible
     cargo update
-    just generate-cargo-nix
-
-generate-cargo-nix:
-    crate2nix generate
+    nix fmt
 
 test:
     cargo nextest run --all-features --no-tests=pass
@@ -26,4 +23,4 @@ lint:
 lint-fix:
     cargo clippy --workspace --all-targets --all-features --fix -- -D warnings
 
-check: generate-cargo-nix format lint test
+check: format lint test
