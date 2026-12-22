@@ -1,0 +1,55 @@
+{
+  outputs = {self}: let
+    system = "x86_64-linux";
+    nonce = builtins.replaceStrings ["\n"] [""] (builtins.readFile ./nonce);
+    mk = name: deps: extra:
+      derivation ({
+          inherit name system;
+          builder = "/bin/sh";
+          args = ["-c" "echo building ${name}; echo ${nonce} ${toString deps} > $out"];
+        }
+        // extra);
+    leaf1 = mk "leaf1" [] {};
+    leaf2 = mk "leaf2" [] {};
+    leaf3 = mk "leaf3" [] {};
+    local = mk "local" [] {preferLocalBuild = true;};
+    mid = mk "mid" [leaf1 leaf2] {};
+    top = mk "top" [mid leaf3 local] {};
+    broken = mk "broken" [leaf1] {args = ["-c" "echo about to fail; exit 3"];};
+    gcInput = mk "gc-input" [] {};
+    gate = mk "gate" [gcInput] {requiredSystemFeatures = ["gc-gate"];};
+    gated = mk "gated" [gate] {};
+    multi = mk "multi" [] {
+      outputs = ["out" "dev" "lib"];
+      args = ["-c" "echo ${nonce} > $out; echo dev > $dev; echo lib > $lib"];
+    };
+    floating = {
+      __contentAddressed = true;
+      outputHashMode = "recursive";
+      outputHashAlgo = "sha256";
+    };
+    ca1 = mk "ca1" [] floating;
+    ca2 = mk "ca2" [] floating;
+    caTop = mk "ca-top" [ca1 ca2 leaf1] {};
+    away = mk "away" [] (floating // {requiredSystemFeatures = ["gc-gate"];});
+    awayTop = mk "away-top" [away] {};
+    copyDrv = drv: "read -r drv < ${builtins.unsafeDiscardOutputDependency drv.drvPath}; printf %s \"$drv\" > $out";
+    maker = mk "made.drv" [] (floating
+      // {
+        outputHashMode = "text";
+        args = ["-c" (copyDrv caTop)];
+      });
+    dynamic = mk "dynamic" [(builtins.outputOf maker.outPath "out")] {};
+    random = {args = ["-c" "read -r id < /proc/sys/kernel/random/uuid; echo $id > $out"];};
+    awayOnly = {requiredSystemFeatures = ["gc-gate"];};
+    flaky = mk "flaky" [] (floating // random // awayOnly);
+    flakyTop = mk "flaky-top" [flaky] awayOnly;
+    impure = mk "impure" [] (builtins.removeAttrs floating ["__contentAddressed"] // random // awayOnly // {__impure = true;});
+    rev = mk "rev" [] {args = ["-c" "echo ${self.dirtyRev or self.rev or "none"} > $out"];};
+  in {
+    packages.${system} = {
+      inherit top broken gated multi rev caTop awayTop dynamic flakyTop impure;
+      default = top;
+    };
+  };
+}
