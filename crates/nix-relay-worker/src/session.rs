@@ -1,0 +1,229 @@
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    sync::{Arc, Mutex, atomic::AtomicU64},
+    time::Duration,
+};
+
+use color_eyre::eyre::{Result, WrapErr, bail};
+use futures_util::{SinkExt, StreamExt};
+use nix_relay_protocol::{BuildId, RelayMessage, VERSION, WorkerInfo, WorkerMessage, decode_frame};
+use tokio::{
+    sync::mpsc,
+    task::{AbortHandle, JoinSet},
+};
+use tokio_tungstenite::{connect_async, tungstenite::Message};
+
+use crate::{
+    jobs::{Context, PushReply},
+    nix::{self, Outbox, Outgoing},
+    plan::{Planner, cache_urls},
+    roots::Roots,
+};
+
+const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+
+pub struct Settings {
+    pub relay: String,
+    pub info: WorkerInfo,
+    pub gc_roots: PathBuf,
+}
+
+pub async fn run(settings: &Settings) -> Result<()> {
+    let mut url = settings.relay.trim_end_matches('/').to_owned();
+    url.push_str("/worker");
+    let (ws, _) = connect_async(url.as_str())
+        .await
+        .wrap_err_with(|| format!("connecting to {url}"))?;
+    let (mut sink, mut stream) = ws.split();
+
+    let register = WorkerMessage::Register {
+        version: VERSION,
+        info: settings.info.clone(),
+    };
+    sink.send(Message::Text(serde_json::to_string(&register)?.into()))
+        .await?;
+
+    let (cache_url, cache_host) = loop {
+        match tokio::time::timeout(IDLE_TIMEOUT, stream.next()).await {
+            Ok(Some(Ok(Message::Text(text)))) => match serde_json::from_str(&text)? {
+                RelayMessage::Welcome {
+                    cache_url,
+                    cache_host,
+                } => break (cache_url, cache_host),
+                RelayMessage::Eval { .. }
+                | RelayMessage::UploadDone { .. }
+                | RelayMessage::Build { .. }
+                | RelayMessage::Protect { .. }
+                | RelayMessage::Release { .. }
+                | RelayMessage::Import { .. }
+                | RelayMessage::Missing { .. }
+                | RelayMessage::Pushed { .. }
+                | RelayMessage::Located { .. }
+                | RelayMessage::Query { .. }
+                | RelayMessage::Share { .. } => bail!("relay sent a job before welcoming us"),
+            },
+            Ok(Some(Ok(
+                Message::Binary(_) | Message::Ping(_) | Message::Pong(_) | Message::Frame(_),
+            ))) => {}
+            Ok(Some(Ok(Message::Close(_))) | None) => bail!("relay closed the connection"),
+            Ok(Some(Err(error))) => return Err(error.into()),
+            Err(_) => bail!("relay did not answer the registration"),
+        }
+    };
+    tracing::info!(%url, %cache_url, cache_host, "connected to relay");
+
+    let substituters = nix::config("substituters").await.unwrap_or_default();
+    let (out, mut outgoing) = mpsc::channel::<Outgoing>(1024);
+    let ctx = Arc::new(Context {
+        out: Outbox::new(out),
+        planner: Planner::new(cache_urls(&cache_url, &substituters))?,
+        cache_url,
+        cache_host,
+        roots: Roots::new(settings.gc_roots.clone()),
+        pushes: Mutex::new(HashMap::new()),
+        next_push: AtomicU64::new(0),
+        locates: Mutex::new(HashMap::new()),
+    });
+
+    let writer = tokio::spawn(async move {
+        while let Some(outgoing) = outgoing.recv().await {
+            let message = match outgoing {
+                Outgoing::Message(message) => match serde_json::to_string(&message) {
+                    Ok(text) => Message::Text(text.into()),
+                    Err(error) => {
+                        tracing::error!(%error, "failed to serialize message");
+                        continue;
+                    }
+                },
+                Outgoing::Frame(frame) => Message::Binary(frame.into()),
+            };
+            if sink.send(message).await.is_err() {
+                break;
+            }
+        }
+    });
+
+    let mut tasks = JoinSet::new();
+    let mut uploads: HashMap<BuildId, mpsc::Sender<Vec<u8>>> = HashMap::new();
+    let mut evals: HashMap<BuildId, AbortHandle> = HashMap::new();
+    let (finished, mut finishes) = mpsc::unbounded_channel::<BuildId>();
+
+    let result = loop {
+        tokio::select! {
+            message = tokio::time::timeout(IDLE_TIMEOUT, stream.next()) => match message {
+                Ok(Some(Ok(Message::Text(text)))) => {
+                    let message: RelayMessage = match serde_json::from_str(&text) {
+                        Ok(message) => message,
+                        Err(error) => {
+                            tracing::warn!(%error, "ignoring malformed relay message");
+                            continue;
+                        }
+                    };
+                    match message {
+                        RelayMessage::Welcome { .. } => {}
+                        RelayMessage::Eval { build, request } => {
+                            tracing::info!(build, ?request, "evaluating");
+                            let (tx, rx) = mpsc::channel(16);
+                            uploads.insert(build, tx);
+                            let ctx = ctx.clone();
+                            let finished = finished.clone();
+                            let handle = tasks.spawn(async move {
+                                let result = ctx.eval(build, request, rx).await;
+                                let _ = ctx.out.send(WorkerMessage::Evaluated { build, result }).await;
+                                if !ctx.cache_host {
+                                    ctx.roots.release(&Roots::build_key(build));
+                                }
+                                let _ = finished.send(build);
+                            });
+                            evals.insert(build, handle);
+                        }
+                        RelayMessage::UploadDone { upload } => {
+                            uploads.remove(&upload);
+                        }
+                        RelayMessage::Import { upload, paths } => {
+                            let (tx, rx) = mpsc::channel(16);
+                            uploads.insert(upload, tx);
+                            let ctx = ctx.clone();
+                            let finished = finished.clone();
+                            tasks.spawn(async move {
+                                let error = ctx.import_push(upload, &paths, rx).await;
+                                if let Some(error) = &error {
+                                    tracing::warn!(upload, %error, "importing a push failed");
+                                }
+                                let _ = ctx.out.send(WorkerMessage::Imported { upload, error }).await;
+                                let _ = finished.send(upload);
+                            });
+                        }
+                        RelayMessage::Missing { push, paths } => ctx.reply(push, PushReply::Missing(paths)),
+                        RelayMessage::Pushed { push, error } => ctx.reply(push, PushReply::Pushed(error)),
+                        RelayMessage::Located { build, paths } => ctx.located(build, paths),
+                        RelayMessage::Query { query, paths } => {
+                            let ctx = ctx.clone();
+                            tasks.spawn(async move {
+                                let paths = ctx.have(paths).await;
+                                let _ = ctx.out.send(WorkerMessage::Have { query, paths }).await;
+                            });
+                        }
+                        RelayMessage::Share { share, paths } => {
+                            tracing::info!(share, paths = paths.len(), "sharing paths with the cache host");
+                            let ctx = ctx.clone();
+                            tasks.spawn(async move {
+                                let error = ctx.share(&paths).await;
+                                if let Some(error) = &error {
+                                    tracing::warn!(share, %error, "sharing paths failed");
+                                }
+                                let _ = ctx.out.send(WorkerMessage::Shared { share, error }).await;
+                            });
+                        }
+                        RelayMessage::Protect { build, paths } => {
+                            ctx.roots.protect(&Roots::build_key(build), &paths);
+                        }
+                        RelayMessage::Release { build } => {
+                            if let Some(eval) = evals.remove(&build) {
+                                eval.abort();
+                            }
+                            uploads.remove(&build);
+                            ctx.roots.release(&Roots::build_key(build));
+                            ctx.located(build, Vec::new());
+                        }
+                        RelayMessage::Build { job } => {
+                            tracing::info!(drv = %job.drv, "building");
+                            let ctx = ctx.clone();
+                            tasks.spawn(async move {
+                                let drv = job.drv.clone();
+                                let result = ctx.build(job).await;
+                                tracing::info!(%drv, ?result, "built");
+                                let _ = ctx.out.send(WorkerMessage::Built { drv, result }).await;
+                            });
+                        }
+                    }
+                }
+                Ok(Some(Ok(Message::Binary(frame)))) => {
+                    if let Some((build, data)) = decode_frame(&frame)
+                        && let Some(tx) = uploads.get(&build)
+                        && tx.send(data.to_vec()).await.is_err()
+                    {
+                        uploads.remove(&build);
+                    }
+                }
+                Ok(Some(Ok(Message::Ping(_) | Message::Pong(_) | Message::Frame(_)))) => {}
+                Ok(Some(Ok(Message::Close(_))) | None) => break Ok(()),
+                Ok(Some(Err(error))) => break Err(error.into()),
+                Err(_) => break Err(color_eyre::eyre::eyre!("relay went quiet")),
+            },
+            Some(build) = finishes.recv() => {
+                uploads.remove(&build);
+                evals.remove(&build);
+            }
+            Some(joined) = tasks.join_next() => {
+                if let Err(error) = joined {
+                    tracing::error!(%error, "job task failed");
+                }
+            }
+        }
+    };
+    tasks.abort_all();
+    writer.abort();
+    result
+}
