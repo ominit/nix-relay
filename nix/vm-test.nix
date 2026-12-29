@@ -28,9 +28,17 @@
       services.nix-relay.relay = "ws://cachehost:7375";
     };
 
+    nixpkgsWithBuildTimings = builtins.fetchTree {
+      type = "github";
+      owner = "nixos";
+      repo = "nixpkgs";
+      rev = "cdaea047fcab9e534ffff5011e32872ec500665d";
+      narHash = "sha256-2rvXFYkA23euPm2t5DRYd3QPDFRqZ29gRciOCJCUpuU=";
+    };
     worker = {
       imports = [common];
-      nix.package = pkgs.nixVersions.latest;
+      nix.package = (import nixpkgsWithBuildTimings {inherit (pkgs.stdenv.hostPlatform) system;}).nixVersions.git;
+      system.tools.nixos-rebuild.enable = false;
       services.nix-relay.worker.enable = true;
     };
   in {
@@ -39,6 +47,7 @@
       nodes = {
         cachehost = {
           imports = [worker];
+          systemd.services.nix-relay-server.preStart = ''test -w "$STATE_DIRECTORY"'';
           services.nix-relay.server = {
             enable = true;
             cacheUrl = "http://cachehost:5000";
@@ -83,6 +92,9 @@
             assert "building 6 derivations" in out
             assert "on builder" in out and "on cachehost" in out, "both workers should have built something"
             client.succeed("grep -q '^first ' /root/proj/result")
+            for worker, push in [(cachehost, "0ns"), (builder, "[1-9]")]:
+                usage = f"built .*usage: Some.*build: [1-9].*push: {push}.*output_size: Some[(][1-9].*cpu_(user|system): Some[(][1-9]"
+                worker.succeed(f"journalctl -u nix-relay-worker | grep -Eq '{usage}'")
 
         with subtest("outputs built by the builder are in the cache host's store"):
             top = client.succeed("readlink /root/proj/result").strip()

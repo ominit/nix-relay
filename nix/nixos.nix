@@ -76,6 +76,7 @@
                 cfg.server.cacheUrl
               ];
               DynamicUser = true;
+              StateDirectory = "nix-relay";
               Restart = "always";
               RestartSec = 5;
             };
@@ -83,6 +84,11 @@
         })
 
         (lib.mkIf cfg.worker.enable {
+          nix.settings = {
+            use-cgroups = lib.mkDefault true;
+            experimental-features = lib.optional config.nix.settings.use-cgroups "cgroups";
+          };
+
           systemd.services.nix-relay-worker = {
             description = "nix-relay worker";
             wantedBy = ["multi-user.target"];
@@ -90,6 +96,7 @@
             after = ["network-online.target"];
             path = [config.nix.package pkgs.gitMinimal];
             serviceConfig = {
+              Delegate = lib.mkIf config.nix.settings.use-cgroups (lib.mkDefault "");
               ExecStart = utils.escapeSystemdExecArgs [
                 (lib.getExe' cfg.worker.package "nix-relay-worker")
                 "--relay"

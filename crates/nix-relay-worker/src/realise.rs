@@ -1,7 +1,13 @@
-use std::{collections::BTreeMap, path::Path};
+use std::{
+    collections::BTreeMap,
+    path::Path,
+    time::{Duration, Instant},
+};
 
-use color_eyre::eyre::{Result, WrapErr, eyre};
-use nix_relay_protocol::{BuildResult, Job, Realised, StorePath, WorkerMessage};
+use color_eyre::eyre::{Result, WrapErr};
+use nix_relay_protocol::{BuildResult, Job, Realised, StorePath, Usage, WorkerMessage};
+use serde::{Deserialize, Deserializer};
+use serde_json::value::RawValue;
 
 use crate::{
     daemon,
@@ -10,6 +16,66 @@ use crate::{
     nix,
     roots::Roots,
 };
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Built {
+    outputs: BTreeMap<String, StorePath>,
+    #[serde(default, deserialize_with = "seconds")]
+    start_time: Option<Duration>,
+    #[serde(default, deserialize_with = "seconds")]
+    stop_time: Option<Duration>,
+    #[serde(default, deserialize_with = "seconds")]
+    cpu_user: Option<Duration>,
+    #[serde(default, deserialize_with = "seconds")]
+    cpu_system: Option<Duration>,
+}
+
+fn seconds<'de, D: Deserializer<'de>>(input: D) -> Result<Option<Duration>, D::Error> {
+    let value = <&RawValue>::deserialize(input)?;
+    Ok(value
+        .get()
+        .parse()
+        .ok()
+        .and_then(|n| Duration::try_from_secs_f64(n).ok()))
+}
+
+impl Built {
+    fn parse(stdout: &[u8]) -> Result<Self> {
+        let [built] = serde_json::from_slice::<[Self; 1]>(stdout)
+            .wrap_err("reading what nix build produced")?;
+        Ok(built)
+    }
+
+    fn usage(&self, fetch: Duration, build: Duration, push: Duration) -> Option<Box<Usage>> {
+        if self.start_time?.is_zero() || self.stop_time?.is_zero() {
+            return None;
+        }
+        Some(Box::new(Usage {
+            fetch,
+            build,
+            push,
+            output_size: None,
+            cpu_user: self.cpu_user,
+            cpu_system: self.cpu_system,
+            sampled: None,
+        }))
+    }
+
+    async fn output_size(&self) -> Option<u64> {
+        let mut command = nix::command("nix-store");
+        command
+            .args(["--query", "--size"])
+            .args(self.outputs.values());
+        let sizes = nix::output(command).await.ok()?;
+        let mut lines = sizes.lines();
+        let mut total = 0_u64;
+        for _ in self.outputs.values() {
+            total = total.checked_add(lines.next()?.parse().ok()?)?;
+        }
+        lines.next().is_none().then_some(total)
+    }
+}
 
 impl Context {
     pub async fn build(&self, job: Job) -> BuildResult {
@@ -21,20 +87,18 @@ impl Context {
                 .chain(job.outputs.values())
                 .chain(job.resolve.iter().flatten().map(|realised| &realised.path)),
         );
-        let result = match self.realise(&key, &job).await {
-            Ok(outputs) => BuildResult::Succeeded {
-                outputs,
-                usage: None,
-            },
-            Err(error) => BuildResult::Failed {
+        let result = self
+            .realise(&key, &job)
+            .await
+            .unwrap_or_else(|error| BuildResult::Failed {
                 error: format!("{error:#}"),
-            },
-        };
+            });
         self.roots.release(&key);
         result
     }
 
-    async fn realise(&self, key: &str, job: &Job) -> Result<BTreeMap<String, StorePath>> {
+    async fn realise(&self, key: &str, job: &Job) -> Result<BuildResult> {
+        let started = Instant::now();
         if !self.cache_host {
             let mut command = nix::command("nix");
             command
@@ -60,32 +124,45 @@ impl Context {
         let target = resolved
             .as_ref()
             .map_or(&job.drv, |resolved| &resolved.path);
-        let built = self.run_build(&job.drv, target).await?;
-        self.roots.protect(key, built.values());
-        let (outputs, realised) = match resolved {
-            Some(resolved) => {
-                let realised = built
+        let build_started = Instant::now();
+        let fetch = build_started.duration_since(started);
+        let mut built = self.run_build(&job.drv, target).await?;
+        let build = build_started.elapsed();
+        self.roots.protect(key, built.outputs.values());
+        if job.resolve.is_none() {
+            built.outputs = job.outputs.clone();
+        }
+
+        let push = if self.cache_host {
+            Duration::ZERO
+        } else {
+            let push_started = Instant::now();
+            let realised = match resolved {
+                Some(resolved) if !resolved.impure => built
+                    .outputs
                     .iter()
-                    .filter(|_| !resolved.impure)
                     .map(|(output, path)| Realised {
                         drv: resolved.path.clone(),
                         output: output.clone(),
                         path: path.clone(),
                     })
-                    .collect();
-                (built, realised)
-            }
-            None if job.resolve.is_some() => (built, Vec::new()),
-            None => (job.outputs.clone(), Vec::new()),
-        };
-
-        if !self.cache_host {
-            let paths: Vec<StorePath> = outputs.values().cloned().collect();
+                    .collect(),
+                _ => Vec::new(),
+            };
+            let paths: Vec<StorePath> = built.outputs.values().cloned().collect();
             self.push(&paths, realised)
                 .await
                 .wrap_err("pushing outputs to the cache host")?;
+            push_started.elapsed()
+        };
+        let mut usage = built.usage(fetch, build, push);
+        if let Some(usage) = &mut usage {
+            usage.output_size = built.output_size().await;
         }
-        Ok(outputs)
+        Ok(BuildResult::Succeeded {
+            usage,
+            outputs: built.outputs,
+        })
     }
 
     async fn resolve(
@@ -116,7 +193,7 @@ impl Context {
         Ok(Some(resolved))
     }
 
-    async fn run_build(&self, drv: &str, target: &str) -> Result<BTreeMap<String, StorePath>> {
+    async fn run_build(&self, drv: &str, target: &str) -> Result<Built> {
         let mut command = nix::command("nix");
         command.args([
             "build",
@@ -142,17 +219,7 @@ impl Context {
             })
         })
         .await?;
-
-        #[derive(serde::Deserialize)]
-        struct Built {
-            outputs: BTreeMap<String, StorePath>,
-        }
-        serde_json::from_slice::<Vec<Built>>(&stdout)
-            .wrap_err("reading what nix build produced")?
-            .into_iter()
-            .next()
-            .map(|built| built.outputs)
-            .ok_or_else(|| eyre!("nix build did not report any outputs"))
+        Built::parse(&stdout)
     }
 
     fn extra_cache(&self) -> &[String] {
@@ -163,3 +230,6 @@ impl Context {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
