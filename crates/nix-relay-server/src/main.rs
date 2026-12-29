@@ -1,9 +1,13 @@
+mod history;
+mod lines;
+mod measurements;
 mod relay;
 mod scheduler;
 
 use std::{
     io::IsTerminal,
     net::SocketAddr,
+    path::Path,
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -22,7 +26,11 @@ use nix_relay_protocol::{MAX_MESSAGE, machine_id};
 use tokio::sync::mpsc;
 use tracing_subscriber::EnvFilter;
 
-use crate::relay::{Event, Relay};
+use crate::{
+    history::History,
+    measurements::Measurements,
+    relay::{Event, Relay},
+};
 
 #[derive(Parser)]
 #[command(
@@ -58,12 +66,18 @@ async fn main() -> Result<()> {
         .init();
     let args = Args::parse();
 
+    let state_directory = std::env::var_os("STATE_DIRECTORY");
+    let state_directory = state_directory.as_deref().map(Path::new);
+    let history = History::open(state_directory);
+    let measurements = state_directory.and_then(Measurements::open);
     let ids = Arc::new(AtomicU64::new(1));
     let (events, rx) = mpsc::channel(1024);
     tokio::spawn(
         Relay::new(
             args.cache_url,
             machine_id().wrap_err("reading /etc/machine-id")?,
+            history,
+            measurements,
             ids.clone(),
             events.downgrade(),
         )

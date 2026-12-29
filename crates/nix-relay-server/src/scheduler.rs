@@ -1,40 +1,36 @@
 use std::{
     cmp::Reverse,
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    time::Duration,
 };
 
 use nix_relay_protocol::{
-    BuildId, BuildRequest, BuildResult, ClientEvent, DrvPath, EvalResult, Job, Outcome, Plan,
-    PlannedDerivation, PlannedOutput, Realised, RelayMessage, StorePath, WorkerInfo,
+    BuildId, BuildRequest, BuildResult, ClientEvent, DrvPath, EvalResult, Outcome, Plan,
+    PlannedDerivation, PlannedOutput, Priority, Realised, RelayMessage, StorePath, WorkerInfo,
+    store_path_name,
 };
 
-use self::inputs::{Inputs, Pending};
+use self::{
+    inputs::{Inputs, Pending},
+    workers::Worker,
+};
+use crate::{
+    history::{Estimate, History, cpu},
+    measurements::Note,
+};
 
+mod chains;
+mod dispatch;
 mod inputs;
+mod workers;
 
 pub type WorkerId = u64;
+type Urgency = (Reverse<(Priority, Duration)>, DrvPath);
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Action {
     Worker(WorkerId, RelayMessage),
     Client(BuildId, ClientEvent),
-}
-
-struct Worker {
-    info: WorkerInfo,
-    cache_host: bool,
-    running: HashSet<DrvPath>,
-}
-
-impl Worker {
-    fn can_build(&self, drv: &PlannedDerivation) -> bool {
-        (drv.system == "builtin" || self.info.systems.contains(&drv.system))
-            && drv.features.iter().all(|f| self.info.features.contains(f))
-    }
-
-    fn free_slots(&self) -> usize {
-        self.info.jobs.max(1).saturating_sub(self.running.len())
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,14 +47,23 @@ struct Node {
     known: HashMap<DrvPath, BTreeMap<String, StorePath>>,
     pending: Pending,
     dependents: HashSet<DrvPath>,
-    steps_after: usize,
+    time: Duration,
+    millicores: Option<u64>,
+    chain: Duration,
+    priority: Priority,
     builds: BTreeSet<BuildId>,
     outputs: BTreeMap<String, StorePath>,
     resolved: Inputs,
 }
 
 impl Node {
-    fn new(mut spec: PlannedDerivation, build: BuildId) -> Self {
+    fn new(
+        mut spec: PlannedDerivation,
+        build: BuildId,
+        priority: Priority,
+        estimate: Estimate,
+    ) -> Self {
+        let Estimate { time, millicores } = estimate;
         let mut known: HashMap<DrvPath, BTreeMap<String, StorePath>> = HashMap::new();
         for Realised { drv, output, path } in &spec.known {
             known
@@ -76,11 +81,18 @@ impl Node {
             known,
             pending,
             dependents: HashSet::new(),
-            steps_after: 0,
+            time,
+            millicores,
+            chain: time,
+            priority,
             builds: BTreeSet::from([build]),
             outputs: BTreeMap::new(),
             resolved: Inputs::default(),
         }
+    }
+
+    fn urgency(&self) -> Urgency {
+        (Reverse((self.priority, self.chain)), self.spec.drv.clone())
     }
 
     fn paths(&self) -> impl Iterator<Item = &StorePath> {
@@ -115,32 +127,41 @@ enum Phase {
 
 struct Build {
     request: BuildRequest,
+    priority: Priority,
     phase: Phase,
 }
 
 pub struct Scheduler {
     cache_url: String,
     cache_host: String,
+    history: History,
     workers: BTreeMap<WorkerId, Worker>,
     builds: BTreeMap<BuildId, Build>,
     protected: BTreeMap<BuildId, BTreeSet<StorePath>>,
     expansions: BTreeMap<(BuildId, DrvPath), Expansion>,
     nodes: HashMap<DrvPath, Node>,
-    ready: VecDeque<DrvPath>,
+    ready: BTreeSet<Urgency>,
+    notes: Vec<Note>,
 }
 
 impl Scheduler {
-    pub fn new(cache_url: String, cache_host: String) -> Self {
+    pub fn new(cache_url: String, cache_host: String, history: History) -> Self {
         Self {
             cache_url,
             cache_host,
+            history,
             workers: BTreeMap::new(),
             builds: BTreeMap::new(),
             protected: BTreeMap::new(),
             expansions: BTreeMap::new(),
             nodes: HashMap::new(),
-            ready: VecDeque::new(),
+            ready: BTreeSet::new(),
+            notes: Vec::new(),
         }
+    }
+
+    pub fn take_notes(&mut self) -> Vec<Note> {
+        std::mem::take(&mut self.notes)
     }
 
     pub fn eval_worker(&self, build: BuildId) -> Option<WorkerId> {
@@ -173,7 +194,7 @@ impl Scheduler {
             Worker {
                 info,
                 cache_host,
-                running: HashSet::new(),
+                running: HashMap::new(),
             },
         );
         actions.extend(self.dispatch());
@@ -194,25 +215,33 @@ impl Scheduler {
                 expansion.state = ExpansionState::Queued;
             }
         }
-        let mut requeued: Vec<DrvPath> = self
+        let requeued: BTreeSet<Urgency> = self
             .nodes
-            .iter_mut()
-            .filter(|(_, node)| node.state == NodeState::Running(id))
-            .map(|(drv, node)| {
+            .values_mut()
+            .filter(|node| node.state == NodeState::Running(id))
+            .map(|node| {
                 node.state = NodeState::Ready;
-                drv.clone()
+                node.urgency()
             })
             .collect();
-        requeued.sort();
+        for (_, drv) in &requeued {
+            self.notes.push(Note::Ready(drv.clone()));
+        }
         self.ready.extend(requeued);
         self.dispatch()
     }
 
-    pub fn submit(&mut self, build: BuildId, request: BuildRequest) -> Vec<Action> {
+    pub fn submit(
+        &mut self,
+        build: BuildId,
+        priority: Priority,
+        request: BuildRequest,
+    ) -> Vec<Action> {
         self.builds.insert(
             build,
             Build {
                 request,
+                priority,
                 phase: Phase::Queued,
             },
         );
@@ -290,6 +319,12 @@ impl Scheduler {
         }
         actions.extend(self.dispatch());
         actions
+    }
+
+    fn worker_name(&self, id: WorkerId) -> String {
+        self.workers
+            .get(&id)
+            .map_or_else(|| id.to_string(), |w| w.info.name.clone())
     }
 
     fn cache_hosts(&self) -> BTreeSet<WorkerId> {
@@ -396,8 +431,22 @@ impl Scheduler {
     }
 
     pub fn built(&mut self, worker: WorkerId, drv: &str, result: BuildResult) -> Vec<Action> {
-        if let Some(w) = self.workers.get_mut(&worker) {
-            w.running.remove(drv);
+        if let Some(w) = self.workers.get_mut(&worker)
+            && w.running.remove(drv).is_some()
+            && let BuildResult::Succeeded {
+                usage: Some(usage), ..
+            } = &result
+        {
+            self.history.record(drv, &w.info.machine, usage);
+            tracing::info!(
+                name = store_path_name(drv),
+                worker = %w.info.name,
+                fetch = ?usage.fetch,
+                build = ?usage.build,
+                push = ?usage.push,
+                cpu = ?cpu(usage),
+                "built"
+            );
         }
         let mut actions = Vec::new();
         let Some(node) = self.nodes.get_mut(drv) else {
@@ -407,7 +456,7 @@ impl Scheduler {
             return self.dispatch();
         }
         match result {
-            BuildResult::Succeeded { outputs, usage: _ } => {
+            BuildResult::Succeeded { outputs, .. } => {
                 node.state = NodeState::Done;
                 node.outputs = outputs.clone();
                 let builds: Vec<BuildId> = node.builds.iter().copied().collect();
@@ -437,12 +486,9 @@ impl Scheduler {
                 }
             }
             BuildResult::Failed { error } => {
-                let name = self
-                    .workers
-                    .get(&worker)
-                    .map_or_else(|| worker.to_string(), |w| w.info.name.clone());
-                let error = format!("{drv} failed on {name}:\n{error}");
                 let builds: Vec<BuildId> = node.builds.iter().copied().collect();
+                let name = self.worker_name(worker);
+                let error = format!("{drv} failed on {name}:\n{error}");
                 for build in builds {
                     self.finish(
                         build,
@@ -464,6 +510,9 @@ impl Scheduler {
         derivations: Vec<PlannedDerivation>,
         actions: &mut Vec<Action>,
     ) {
+        let Some(&Build { priority, .. }) = self.builds.get(&build) else {
+            return;
+        };
         let mut added = Vec::new();
         let mut joining = Vec::new();
         for spec in derivations {
@@ -476,7 +525,9 @@ impl Scheduler {
                     .collect();
                 joining.push((drv, available));
             } else {
-                self.nodes.insert(drv.clone(), Node::new(spec, build));
+                let estimate = self.history.estimate(&drv);
+                self.nodes
+                    .insert(drv.clone(), Node::new(spec, build, priority, estimate));
                 added.push(drv);
             }
         }
@@ -494,6 +545,7 @@ impl Scheduler {
                             .map(|input| (input.clone(), HashSet::new())),
                     );
                 }
+                self.raise(&drv, priority, Duration::ZERO);
                 added.push(drv);
             }
         }
@@ -524,6 +576,7 @@ impl Scheduler {
         for drv in &added {
             self.advance_all(drv, actions);
         }
+        self.extend_chains(&added);
         self.finish_if_done(build, actions);
     }
 
@@ -579,135 +632,16 @@ impl Scheduler {
             let Some(node) = self.nodes.remove(&drv) else {
                 continue;
             };
+            if node.state == NodeState::Ready {
+                self.notes.push(Note::Dropped(drv.clone()));
+            }
             let mut dependents: Vec<DrvPath> = node.dependents.into_iter().collect();
             dependents.sort();
             for dependent in dependents {
                 self.satisfy(&dependent, &drv, actions);
             }
         }
-    }
-
-    fn dispatch(&mut self) -> Vec<Action> {
-        let mut actions = Vec::new();
-        self.dispatch_evals(&mut actions);
-        self.dispatch_jobs(&mut actions);
-        actions
-    }
-
-    fn dispatch_evals(&mut self, actions: &mut Vec<Action>) {
-        let Some(worker) = self
-            .workers
-            .iter()
-            .find(|(_, w)| w.cache_host)
-            .or_else(|| self.workers.iter().next())
-            .map(|(&id, _)| id)
-        else {
-            return;
-        };
-        let name = self
-            .workers
-            .get(&worker)
-            .map(|w| w.info.name.clone())
-            .unwrap_or_default();
-        for (&id, build) in &mut self.builds {
-            if matches!(build.phase, Phase::Queued) {
-                build.phase = Phase::Evaluating(worker);
-                actions.push(Action::Worker(
-                    worker,
-                    RelayMessage::Eval {
-                        build: id,
-                        request: build.request.clone(),
-                    },
-                ));
-                actions.push(Action::Client(
-                    id,
-                    ClientEvent::Evaluating {
-                        worker: name.clone(),
-                    },
-                ));
-            }
-        }
-        for ((build, drv), expansion) in &mut self.expansions {
-            if matches!(expansion.state, ExpansionState::Queued) {
-                expansion.state = ExpansionState::Planning(worker);
-                actions.push(Action::Worker(
-                    worker,
-                    RelayMessage::Plan {
-                        build: *build,
-                        drv: drv.clone(),
-                        outputs: expansion.wanted.clone(),
-                    },
-                ));
-            }
-        }
-    }
-
-    fn dispatch_jobs(&mut self, actions: &mut Vec<Action>) {
-        if !self.has_free_slot() {
-            return;
-        }
-        self.ready.make_contiguous().sort_by_cached_key(|drv| {
-            Reverse(self.nodes.get(drv).map_or(0, |node| node.steps_after))
-        });
-        let mut deferred = VecDeque::new();
-        while self.has_free_slot()
-            && let Some(drv) = self.ready.pop_front()
-        {
-            let Some(node) = self.nodes.get(&drv) else {
-                continue;
-            };
-            if node.state != NodeState::Ready {
-                continue;
-            }
-            let Some(worker) = self.pick_worker(node) else {
-                deferred.push_back(drv);
-                continue;
-            };
-            let job = Job {
-                drv: drv.clone(),
-                outputs: node.spec.outputs.clone(),
-                fetch: node.resolved.fetch(),
-                resolve: node
-                    .spec
-                    .resolve
-                    .then(|| node.resolved.all(&node.spec.known)),
-            };
-            let builds: Vec<BuildId> = node.builds.iter().copied().collect();
-            let name = match self.workers.get_mut(&worker) {
-                Some(w) => {
-                    w.running.insert(drv.clone());
-                    w.info.name.clone()
-                }
-                None => continue,
-            };
-            if let Some(node) = self.nodes.get_mut(&drv) {
-                node.state = NodeState::Running(worker);
-            }
-            actions.push(Action::Worker(worker, RelayMessage::Build { job }));
-            for build in builds {
-                actions.push(Action::Client(
-                    build,
-                    ClientEvent::Started {
-                        drv: drv.clone(),
-                        worker: name.clone(),
-                    },
-                ));
-            }
-        }
-        deferred.append(&mut self.ready);
-        self.ready = deferred;
-    }
-
-    fn has_free_slot(&self) -> bool {
-        self.workers.values().any(|w| w.free_slots() > 0)
-    }
-
-    fn pick_worker(&self, node: &Node) -> Option<WorkerId> {
-        self.workers
-            .iter()
-            .filter(|(_, w)| w.can_build(&node.spec) && w.free_slots() > 0)
-            .max_by_key(|(_, w)| w.free_slots())
-            .map(|(&id, _)| id)
+        self.rank_again();
     }
 }
 

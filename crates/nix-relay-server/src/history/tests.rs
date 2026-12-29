@@ -1,0 +1,127 @@
+use super::*;
+
+fn path(name: &str) -> String {
+    format!("/nix/store/647c6ibvpl6wi04whphg1whl2z0nvwy4-{name}.drv")
+}
+
+pub(super) fn usage(time: u64, cpu: Option<u64>) -> Usage {
+    Usage {
+        fetch: Duration::ZERO,
+        build: Duration::from_secs(time),
+        push: Duration::ZERO,
+        output_size: None,
+        cpu_user: cpu.map(Duration::from_secs),
+        cpu_system: Some(Duration::ZERO),
+        sampled: None,
+    }
+}
+
+fn time(history: &History, name: &str) -> u64 {
+    history.estimate(&path(name)).time.as_secs()
+}
+
+#[test]
+fn keys_drop_versions() {
+    for (name, expected) in [
+        ("tracing-0.1.45-lib", "tracing-lib"),
+        ("hello-2.12.3", "hello"),
+        ("nixos-system-host-26.11", "nixos-system-host"),
+        ("tool-0-unstable-2026-01-02", "tool-unstable"),
+        ("source", "source"),
+        ("7zip-24.08", "7zip"),
+    ] {
+        assert_eq!(key(&path(name)), expected);
+    }
+}
+
+#[test]
+fn keys_keep_what_a_derivation_makes_apart_from_the_package() {
+    assert_eq!(key(&path("foo-0.1.0")), "foo");
+    assert_eq!(key(&path("foo-0.1.0.drv")), "foo.drv");
+    assert_eq!(key(&path("foo.drv")), "foo.drv");
+    assert_eq!(key(&path("foo-0.1.0.tar.gz")), "foo.tar.gz");
+}
+
+#[test]
+fn an_update_keeps_the_times_of_the_old_version() {
+    let mut history = History::default();
+    history.record(&path("a-1.0"), "m", &usage(40, None));
+    history.record(&path("b-1.0"), "m", &usage(2, None));
+    assert_eq!(time(&history, "a-2.0"), 40);
+}
+
+#[test]
+fn an_estimate_averages_the_last_ten_runs() {
+    let mut history = History::default();
+    history.record(&path("a"), "m", &usage(100_000, None));
+    for time in 1..=10 {
+        history.record(&path("a"), "m", &usage(time * 10, None));
+    }
+    assert_eq!(time(&history, "a"), 55);
+}
+
+#[test]
+fn an_unknown_derivation_takes_the_average_of_everything_known() {
+    let mut history = History::default();
+    assert_eq!(history.estimate(&path("new")).time, UNKNOWN_TIME);
+    history.record(&path("a"), "m", &usage(100, None));
+    history.record(&path("b"), "m", &usage(300, None));
+    assert_eq!(time(&history, "new"), 200);
+}
+
+#[test]
+fn estimates_count_a_slow_machines_time_for_less() {
+    let mut history = History::default();
+    for name in ["a", "b", "c"] {
+        history.record(&path(name), "fast", &usage(100, Some(100)));
+        history.record(&path(name), "slow", &usage(400, Some(400)));
+    }
+    history.record(&path("only-slow"), "slow", &usage(400, Some(400)));
+    history.record(&path("only-fast"), "fast", &usage(100, Some(100)));
+    let slow = history.estimate(&path("only-slow")).time.as_secs_f64();
+    let fast = history.estimate(&path("only-fast")).time.as_secs_f64();
+    assert!((slow - fast).abs() < 1.0, "{slow} and {fast}");
+}
+
+#[test]
+fn cores_come_from_the_least_crowded_run() {
+    let mut history = History::default();
+    history.record(&path("a"), "m", &usage(100, Some(200)));
+    history.record(&path("a"), "m", &usage(100, Some(750)));
+    history.record(&path("a"), "m", &usage(100, None));
+    history.record(&path("b"), "m", &usage(100, None));
+    history.record(&path("instant"), "m", &usage(0, Some(1)));
+    assert_eq!(history.estimate(&path("a")).millicores, Some(7500));
+    assert_eq!(history.estimate(&path("b")).millicores, None);
+    assert_eq!(history.estimate(&path("instant")).millicores, None);
+}
+
+#[test]
+fn a_large_history_keeps_learning() {
+    let mut history = History::default();
+    for index in 0..1000 {
+        history.record(&path(&format!("x{index}x")), "m", &usage(10, None));
+    }
+    for index in 0..1000 {
+        history.record(&path(&format!("y{index}y")), "m", &usage(30, None));
+    }
+    assert!((19..=20).contains(&time(&history, "new")));
+}
+
+#[test]
+fn moving_paths_adds_time_but_no_speed_or_cores() {
+    let mut history = History::default();
+    for name in ["a", "b", "c"] {
+        history.record(&path(name), "fast", &usage(100, Some(100)));
+        history.record(&path(name), "slow", &usage(400, Some(400)));
+    }
+    let moved = Usage {
+        fetch: Duration::from_secs(60),
+        push: Duration::from_secs(40),
+        ..usage(400, Some(800))
+    };
+    history.record(&path("moved"), "slow", &moved);
+    let estimate = history.estimate(&path("moved"));
+    assert_eq!(estimate.time.as_millis().div_ceil(10), 30_000);
+    assert_eq!(estimate.millicores, Some(2000));
+}

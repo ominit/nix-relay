@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use nix_relay_protocol::{BuildId, DrvPath, InputOutputs, Realised, StorePath};
 
 use super::{Action, Expansion, ExpansionState, Node, NodeState, Outcome, Scheduler};
+use crate::measurements::Note;
 
 #[derive(Default)]
 pub struct Inputs {
@@ -58,7 +59,9 @@ impl Scheduler {
             && let Some(wanted) = node.pending.remove(dependency)
         {
             let inputs = Pending::from([(dependency.to_owned(), wanted)]);
-            self.advance(dependent, &inputs, actions);
+            if self.advance(dependent, &inputs, actions) {
+                self.extend_chains(&[dependent.to_owned()]);
+            }
         }
     }
 
@@ -69,12 +72,12 @@ impl Scheduler {
         }
     }
 
-    fn advance(&mut self, drv: &str, inputs: &Pending, actions: &mut Vec<Action>) {
+    fn advance(&mut self, drv: &str, inputs: &Pending, actions: &mut Vec<Action>) -> bool {
         let Some(node) = self.nodes.get(drv) else {
-            return;
+            return false;
         };
         if node.state != NodeState::Waiting {
-            return;
+            return false;
         }
         let mut found = Found::default();
         for (input, wanted) in inputs {
@@ -88,8 +91,9 @@ impl Scheduler {
                 let error = format!("{drv} can't be built:\n{error}");
                 self.finish(build, Outcome::Failed { error }, actions);
             }
-            return;
+            return false;
         }
+        let linked = !found.building.is_empty();
         for input in found.building.keys() {
             if let Some(input) = self.nodes.get_mut(input) {
                 input.dependents.insert(drv.to_owned());
@@ -116,29 +120,11 @@ impl Scheduler {
             }
             if node.pending.is_empty() {
                 node.state = NodeState::Ready;
-                self.ready.push_back(drv.to_owned());
+                self.ready.insert(node.urgency());
+                self.notes.push(Note::Ready(drv.to_owned()));
             }
         }
-        self.count_steps_after(drv);
-    }
-
-    fn count_steps_after(&mut self, drv: &str) {
-        let mut queue = vec![drv.to_owned()];
-        while let Some(drv) = queue.pop() {
-            let Some(node) = self.nodes.get(&drv) else {
-                continue;
-            };
-            let steps = node.steps_after + 1;
-            let inputs: Vec<DrvPath> = node.pending.keys().cloned().collect();
-            for input in inputs {
-                if let Some(node) = self.nodes.get_mut(&input)
-                    && node.steps_after < steps
-                {
-                    node.steps_after = steps;
-                    queue.push(input);
-                }
-            }
-        }
+        linked
     }
 
     fn expand(&mut self, build: BuildId, drv: &str, outputs: &BTreeSet<String>, waiting: &str) {

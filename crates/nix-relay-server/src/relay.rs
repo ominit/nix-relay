@@ -19,7 +19,11 @@ use self::{
     push::{Import, Pushes},
     socket::{Outgoing, send},
 };
-use crate::scheduler::{Action, Scheduler, WorkerId};
+use crate::{
+    history::History,
+    measurements::{Measurements, unix_ms},
+    scheduler::{Action, Scheduler, WorkerId},
+};
 
 mod holder;
 mod locate;
@@ -85,6 +89,7 @@ pub struct Relay {
     ids: Arc<AtomicU64>,
     events: mpsc::WeakSender<Event>,
     scheduler: Scheduler,
+    measurements: Option<Measurements>,
     workers: HashMap<WorkerId, Connected>,
     clients: HashMap<BuildId, Client>,
     pushes: Pushes,
@@ -95,11 +100,14 @@ impl Relay {
     pub fn new(
         cache_url: String,
         cache_host: String,
+        history: History,
+        measurements: Option<Measurements>,
         ids: Arc<AtomicU64>,
         events: mpsc::WeakSender<Event>,
     ) -> Self {
         Self {
-            scheduler: Scheduler::new(cache_url.clone(), cache_host),
+            scheduler: Scheduler::new(cache_url.clone(), cache_host, history),
+            measurements,
             cache_url,
             locates: Locates::new(ids.clone()),
             ids,
@@ -112,7 +120,15 @@ impl Relay {
 
     pub async fn run(mut self, mut events: mpsc::Receiver<Event>) {
         while let Some(event) = events.recv().await {
+            let now = unix_ms();
+            if let Some(measurements) = &mut self.measurements {
+                measurements.before(&event, now);
+            }
             let actions = self.handle(event).await;
+            let notes = self.scheduler.take_notes();
+            if let Some(measurements) = &mut self.measurements {
+                measurements.after(notes, &actions, now);
+            }
             self.apply(actions).await;
         }
     }
@@ -213,7 +229,7 @@ impl Relay {
                 if let Some(client) = self.clients.get_mut(&build) {
                     client.machine = Some(machine);
                 }
-                self.scheduler.submit(build, request)
+                self.scheduler.submit(build, priority, request)
             }
             ClientMessage::UploadDone => self.scheduler.upload_done(build),
             ClientMessage::Have { query, paths } => self.locates.have(holder, query, paths),
