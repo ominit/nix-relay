@@ -88,7 +88,7 @@
             wantedBy = ["multi-user.target"];
             wants = ["network-online.target"];
             after = ["network-online.target"];
-            path = [config.nix.package];
+            path = [config.nix.package pkgs.gitMinimal];
             serviceConfig = {
               ExecStart = utils.escapeSystemdExecArgs [
                 (lib.getExe' cfg.worker.package "nix-relay-worker")

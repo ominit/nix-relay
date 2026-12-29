@@ -46,9 +46,15 @@
     flakyTop = mk "flaky-top" [flaky] awayOnly;
     impure = mk "impure" [] (builtins.removeAttrs floating ["__contentAddressed"] // random // awayOnly // {__impure = true;});
     rev = mk "rev" [] {args = ["-c" "echo ${self.dirtyRev or self.rev or "none"} > $out"];};
+    fetched = mk "fetched" [
+      "${builtins.fetchGit {
+        url = "git://client/dep";
+        rev = builtins.replaceStrings ["\n"] [""] (builtins.readFile ./dep-rev);
+      }}"
+    ] {};
   in {
     packages.${system} = {
-      inherit top broken gated multi rev caTop awayTop dynamic flakyTop impure;
+      inherit top broken gated multi rev caTop awayTop dynamic flakyTop impure fetched;
       default = top;
     };
   };

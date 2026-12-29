@@ -205,6 +205,16 @@
                 ids.append(client.succeed("cat /root/proj/result"))
             assert ids[0] != ids[1]
 
+        with subtest("a flake that fetches a git repository evaluates on the worker"):
+            client.succeed(
+                "git init -q /srv/dep && echo dep > /srv/dep/file",
+                "cd /srv/dep && git add . && git -c user.name=t -c user.email=t@t commit -qm init",
+                "git -C /srv/dep rev-parse HEAD > /root/proj/dep-rev",
+                "systemd-run --unit git-daemon -E PATH=$PATH git daemon --export-all --base-path=/srv",
+            )
+            client.wait_for_open_port(9418)
+            client.succeed("cd /root/proj && rm -f result && nixr build .#fetched 2>&1")
+
         with subtest("a dirty git tree builds the same derivation as a local build"):
             client.succeed(
                 "cd /root/proj && rm -f result && git init -q && git add . && git -c user.name=t -c user.email=t@t commit -qm init",
