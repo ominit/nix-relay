@@ -29,8 +29,8 @@ impl Worker {
             && drv.features.iter().all(|f| self.info.features.contains(f))
     }
 
-    fn has_slot(&self) -> bool {
-        self.running.len() < self.info.jobs.max(1)
+    fn free_slots(&self) -> usize {
+        self.info.jobs.max(1).saturating_sub(self.running.len())
     }
 }
 
@@ -49,7 +49,6 @@ struct Node {
     pending: Pending,
     dependents: HashSet<DrvPath>,
     builds: BTreeSet<BuildId>,
-    built_by: Option<WorkerId>,
     outputs: BTreeMap<String, StorePath>,
     resolved: Inputs,
 }
@@ -74,7 +73,6 @@ impl Node {
             pending,
             dependents: HashSet::new(),
             builds: BTreeSet::from([build]),
-            built_by: None,
             outputs: BTreeMap::new(),
             resolved: Inputs::default(),
         }
@@ -406,7 +404,6 @@ impl Scheduler {
         match result {
             BuildResult::Succeeded { outputs } => {
                 node.state = NodeState::Done;
-                node.built_by = Some(worker);
                 node.outputs = outputs.clone();
                 let builds: Vec<BuildId> = node.builds.iter().copied().collect();
                 let mut dependents: Vec<DrvPath> = node.dependents.iter().cloned().collect();
@@ -642,7 +639,7 @@ impl Scheduler {
 
     fn dispatch_jobs(&mut self, actions: &mut Vec<Action>) {
         let mut deferred = VecDeque::new();
-        while self.workers.values().any(Worker::has_slot)
+        while self.workers.values().any(|w| w.free_slots() > 0)
             && let Some(drv) = self.ready.pop_front()
         {
             let Some(node) = self.nodes.get(&drv) else {
@@ -698,16 +695,9 @@ impl Scheduler {
                 .any(|w| w.cache_host && w.can_build(&node.spec));
         self.workers
             .iter()
-            .filter(|(_, w)| w.can_build(&node.spec) && w.has_slot())
+            .filter(|(_, w)| w.can_build(&node.spec) && w.free_slots() > 0)
             .filter(|(_, w)| !local_only || w.cache_host)
-            .max_by_key(|&(&id, w)| {
-                let locality = node.resolved.built_by(id);
-                (
-                    locality,
-                    std::cmp::Reverse(w.running.len()),
-                    std::cmp::Reverse(id),
-                )
-            })
+            .max_by_key(|(_, w)| w.free_slots())
             .map(|(&id, _)| id)
     }
 }

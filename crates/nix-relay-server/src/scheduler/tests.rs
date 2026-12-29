@@ -182,21 +182,31 @@ fn independent_derivations_spread_over_free_slots() {
 }
 
 #[test]
-fn a_derivation_goes_to_the_worker_that_built_its_inputs() {
+fn derivations_go_to_the_worker_with_the_most_free_slots() {
     let mut s = Scheduler::new(CACHE.to_owned(), "cache".to_owned());
-    s.add_worker(1, info("cache", 1));
-    s.add_worker(2, info("w2", 1));
+    s.add_worker(1, info("cache", 2));
+    s.add_worker(2, info("w2", 4));
     let w = evaluating(&mut s, 1);
     let actions = s.evaluated(
         w,
         1,
-        planned(vec![drv("a", &[]), drv("x", &[]), drv("b", &["x"])]),
+        planned(vec![
+            drv("a", &[]),
+            drv("b", &[]),
+            drv("c", &[]),
+            drv("d", &[]),
+            drv("e", &["a"]),
+        ]),
     );
-    assert_eq!(jobs(&actions), vec![(1, path("a")), (2, path("x"))]);
+    let on = |worker| jobs(&actions).iter().filter(|(w, _)| *w == worker).count();
+    assert_eq!((on(1), on(2)), (1, 3));
 
-    assert!(jobs(&s.built(1, &path("a"), succeeded("a"))).is_empty());
-    let actions = s.built(2, &path("x"), succeeded("x"));
-    assert_eq!(jobs(&actions), vec![(2, path("b"))]);
+    let (builder, _) = jobs(&actions)
+        .into_iter()
+        .find(|(_, d)| *d == path("a"))
+        .unwrap();
+    let actions = s.built(builder, &path("a"), succeeded("a"));
+    assert_eq!(jobs(&actions), vec![(2, path("e"))]);
 }
 
 #[test]
@@ -371,8 +381,8 @@ fn the_cache_host_roots_a_plan_until_the_client_leaves() {
     ];
     assert_eq!(protects(&actions), vec![(1, 7, expected)]);
 
-    s.built(1, &path("a"), succeeded("a"));
-    let actions = s.built(1, &path("b"), succeeded("b"));
+    s.built(2, &path("a"), succeeded("a"));
+    let actions = s.built(2, &path("b"), succeeded("b"));
     assert!(finished(&actions, 7).is_some());
     assert!(
         !actions
@@ -579,7 +589,7 @@ fn a_failed_nested_plan_fails_the_build() {
 #[test]
 fn a_worker_lost_while_planning_hands_the_plan_to_another() {
     let mut s = Scheduler::new(CACHE.to_owned(), "cache".to_owned());
-    s.add_worker(1, info("cache", 1));
+    s.add_worker(1, info("cache", 2));
     s.add_worker(2, info("w2", 1));
     let w = evaluating(&mut s, 1);
     let derivations = vec![dynamic("top", "maker"), floating("maker", &[])];

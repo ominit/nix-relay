@@ -2,11 +2,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use nix_relay_protocol::{BuildId, DrvPath, InputOutputs, Realised, StorePath};
 
-use super::{Action, Expansion, ExpansionState, Node, NodeState, Outcome, Scheduler, WorkerId};
+use super::{Action, Expansion, ExpansionState, Node, NodeState, Outcome, Scheduler};
 
 #[derive(Default)]
 pub struct Inputs {
-    built: Vec<(Realised, Option<WorkerId>)>,
+    built: Vec<Realised>,
     planned: Vec<Realised>,
 }
 
@@ -14,14 +14,14 @@ impl Inputs {
     pub fn fetch(&self) -> Vec<StorePath> {
         self.built
             .iter()
-            .map(|(realised, _)| realised.path.clone())
+            .map(|realised| realised.path.clone())
             .collect()
     }
 
     pub fn paths(&self) -> impl Iterator<Item = &StorePath> {
         self.planned
             .iter()
-            .chain(self.built.iter().map(|(realised, _)| realised))
+            .chain(&self.built)
             .map(|realised| &realised.path)
     }
 
@@ -29,16 +29,9 @@ impl Inputs {
         known
             .iter()
             .chain(&self.planned)
-            .chain(self.built.iter().map(|(realised, _)| realised))
+            .chain(&self.built)
             .cloned()
             .collect()
-    }
-
-    pub fn built_by(&self, worker: WorkerId) -> usize {
-        self.built
-            .iter()
-            .filter(|(_, by)| *by == Some(worker))
-            .count()
     }
 }
 
@@ -191,7 +184,7 @@ impl Scheduler {
             }
             return match input.outputs.get(output) {
                 Some(path) => {
-                    found.inputs.built.push((realised(path), input.built_by));
+                    found.inputs.built.push(realised(path));
                     Lookup::Path(path.clone())
                 }
                 None => {
