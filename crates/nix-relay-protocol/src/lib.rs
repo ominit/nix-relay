@@ -1,10 +1,13 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Duration,
+};
 
 use hmac::{Hmac, KeyInit, Mac};
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 pub const MAX_MESSAGE: usize = 1024 * 1024 * 1024;
 
 const MACHINE_KEY: &[u8] = b"nix-relay machine";
@@ -119,6 +122,7 @@ pub struct WorkerInfo {
     pub systems: Vec<String>,
     pub features: Vec<String>,
     pub jobs: usize,
+    pub cores: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -266,10 +270,17 @@ pub enum EvalResult {
 pub enum BuildResult {
     Succeeded {
         outputs: BTreeMap<String, StorePath>,
+        usage: Option<Usage>,
     },
     Failed {
         error: String,
     },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Usage {
+    pub time: Duration,
+    pub cpu: Option<Duration>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -302,7 +313,6 @@ pub struct PlannedDerivation {
     pub drv: DrvPath,
     pub system: String,
     pub features: Vec<String>,
-    pub prefer_local: bool,
     pub outputs: BTreeMap<String, StorePath>,
     pub inputs: BTreeMap<DrvPath, InputOutputs>,
     pub known: Vec<Realised>,

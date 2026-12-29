@@ -12,9 +12,9 @@
     leaf1 = mk "leaf1" [] {};
     leaf2 = mk "leaf2" [] {};
     leaf3 = mk "leaf3" [] {};
-    local = mk "local" [] {preferLocalBuild = true;};
+    leaf4 = mk "leaf4" [] {};
     mid = mk "mid" [leaf1 leaf2] {};
-    top = mk "top" [mid leaf3 local] {};
+    top = mk "top" [mid leaf3 leaf4] {};
     broken = mk "broken" [leaf1] {args = ["-c" "echo about to fail; exit 3"];};
     gcInput = mk "gc-input" [] {};
     gate = mk "gate" [gcInput] {requiredSystemFeatures = ["gc-gate"];};

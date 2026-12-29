@@ -407,7 +407,7 @@ impl Scheduler {
             return self.dispatch();
         }
         match result {
-            BuildResult::Succeeded { outputs } => {
+            BuildResult::Succeeded { outputs, usage: _ } => {
                 node.state = NodeState::Done;
                 node.outputs = outputs.clone();
                 let builds: Vec<BuildId> = node.builds.iter().copied().collect();
@@ -703,15 +703,9 @@ impl Scheduler {
     }
 
     fn pick_worker(&self, node: &Node) -> Option<WorkerId> {
-        let local_only = node.spec.prefer_local
-            && self
-                .workers
-                .values()
-                .any(|w| w.cache_host && w.can_build(&node.spec));
         self.workers
             .iter()
             .filter(|(_, w)| w.can_build(&node.spec) && w.free_slots() > 0)
-            .filter(|(_, w)| !local_only || w.cache_host)
             .max_by_key(|(_, w)| w.free_slots())
             .map(|(&id, _)| id)
     }

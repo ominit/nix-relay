@@ -94,16 +94,6 @@ impl Derivation {
         }
     }
 
-    pub fn prefer_local_build(&self) -> bool {
-        match self.structured_attrs() {
-            Some(attrs) => attrs
-                .get("preferLocalBuild")
-                .and_then(serde_json::Value::as_bool)
-                .unwrap_or(false),
-            None => self.env("preferLocalBuild") == Some(b"1"),
-        }
-    }
-
     fn env(&self, name: &str) -> Option<&[u8]> {
         self.env.get(name.as_bytes()).map(Vec::as_slice)
     }

@@ -82,7 +82,6 @@
             assert "uploading" in out, "the cache host should have asked for the flake source"
             assert "building 6 derivations" in out
             assert "on builder" in out and "on cachehost" in out, "both workers should have built something"
-            assert "building local on cachehost" in out, "preferLocalBuild derivations belong on the cache host"
             client.succeed("grep -q '^first ' /root/proj/result")
 
         with subtest("outputs built by the builder are in the cache host's store"):

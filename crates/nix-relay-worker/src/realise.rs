@@ -22,7 +22,10 @@ impl Context {
                 .chain(job.resolve.iter().flatten().map(|realised| &realised.path)),
         );
         let result = match self.realise(&key, &job).await {
-            Ok(outputs) => BuildResult::Succeeded { outputs },
+            Ok(outputs) => BuildResult::Succeeded {
+                outputs,
+                usage: None,
+            },
             Err(error) => BuildResult::Failed {
                 error: format!("{error:#}"),
             },

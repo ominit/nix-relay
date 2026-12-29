@@ -63,18 +63,16 @@ fn unescapes_strings() {
 }
 
 #[test]
-fn reads_features_and_prefer_local_from_env() {
-    let input = r#"Derive([],[],[],"x86_64-linux","/bin/sh",[],[("preferLocalBuild","1"),("requiredSystemFeatures","kvm big-parallel")])"#;
+fn reads_features_from_env() {
+    let input = r#"Derive([],[],[],"x86_64-linux","/bin/sh",[],[("requiredSystemFeatures","kvm big-parallel")])"#;
     let drv = parse(input.as_bytes()).unwrap();
-    assert!(drv.prefer_local_build());
     assert_eq!(drv.required_features(), vec!["kvm", "big-parallel"]);
 }
 
 #[test]
-fn reads_features_and_prefer_local_from_structured_attrs() {
-    let input = r#"Derive([],[],[],"x86_64-linux","/bin/sh",[],[("__json","{\"preferLocalBuild\":true,\"requiredSystemFeatures\":[\"kvm\"]}")])"#;
+fn reads_features_from_structured_attrs() {
+    let input = r#"Derive([],[],[],"x86_64-linux","/bin/sh",[],[("__json","{\"requiredSystemFeatures\":[\"kvm\"]}")])"#;
     let drv = parse(input.as_bytes()).unwrap();
-    assert!(drv.prefer_local_build());
     assert_eq!(drv.required_features(), vec!["kvm"]);
 }
 

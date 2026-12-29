@@ -235,7 +235,6 @@ async fn planned(
         drv: drv.to_owned(),
         system: derivation.system.clone(),
         features,
-        prefer_local: derivation.prefer_local_build(),
         outputs: derivation.static_outputs(),
         inputs,
         known,

@@ -151,7 +151,7 @@ async fn plans_only_what_no_cache_has_and_stops_at_cached_inputs() {
     let d = dir.path();
     write_drv(d, "deep", &[], "");
     write_drv(d, "cached", &[("deep", &["out"])], "");
-    write_drv(d, "lib", &[], r#"("preferLocalBuild","1")"#);
+    write_drv(d, "lib", &[], "");
     let root = write_drv(d, "root", &[("cached", &["out"]), ("lib", &["dev"])], "");
     let root_drv = root.clone();
 
@@ -193,7 +193,6 @@ async fn plans_only_what_no_cache_has_and_stops_at_cached_inputs() {
         .iter()
         .find(|p| p.drv.ends_with("lib.drv"))
         .unwrap();
-    assert!(lib.prefer_local);
     assert_eq!(
         lib.outputs,
         BTreeMap::from([

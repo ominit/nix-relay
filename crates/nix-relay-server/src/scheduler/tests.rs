@@ -11,6 +11,7 @@ fn info(name: &str, jobs: usize) -> WorkerInfo {
         systems: vec!["x86_64-linux".to_owned()],
         features: vec!["big-parallel".to_owned()],
         jobs,
+        cores: jobs,
     }
 }
 
@@ -23,7 +24,10 @@ fn out(name: &str) -> BTreeMap<String, String> {
 }
 
 fn succeeded(name: &str) -> BuildResult {
-    BuildResult::Succeeded { outputs: out(name) }
+    BuildResult::Succeeded {
+        outputs: out(name),
+        usage: None,
+    }
 }
 
 fn wanted() -> InputOutputs {
@@ -38,7 +42,6 @@ fn drv(name: &str, inputs: &[&str]) -> PlannedDerivation {
         drv: path(name),
         system: "x86_64-linux".to_owned(),
         features: Vec::new(),
-        prefer_local: false,
         outputs: out(name),
         inputs: inputs.iter().map(|i| (path(i), wanted())).collect(),
         known: Vec::new(),
@@ -207,23 +210,6 @@ fn derivations_go_to_the_worker_with_the_most_free_slots() {
         .unwrap();
     let actions = s.built(builder, &path("a"), succeeded("a"));
     assert_eq!(jobs(&actions), vec![(2, path("e"))]);
-}
-
-#[test]
-fn prefer_local_derivations_wait_for_the_cache_host() {
-    let mut s = Scheduler::new(CACHE.to_owned(), "cache".to_owned());
-    s.add_worker(1, info("cache", 1));
-    s.add_worker(2, info("w2", 4));
-    let w = evaluating(&mut s, 1);
-    let mut small = drv("small", &[]);
-    small.prefer_local = true;
-    let mut other = drv("other", &[]);
-    other.prefer_local = true;
-    let actions = s.evaluated(w, 1, planned(vec![small, other]));
-    assert_eq!(jobs(&actions), vec![(1, path("other"))]);
-
-    let actions = s.built(1, &path("other"), succeeded("other"));
-    assert_eq!(jobs(&actions), vec![(1, path("small"))]);
 }
 
 #[test]
@@ -481,6 +467,7 @@ fn plan_of(name: &str, at: Option<&str>, derivations: Vec<PlannedDerivation>) ->
 fn built_at(at: &str) -> BuildResult {
     BuildResult::Succeeded {
         outputs: BTreeMap::from([("out".to_owned(), at.to_owned())]),
+        usage: None,
     }
 }
 

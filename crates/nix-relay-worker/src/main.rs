@@ -51,6 +51,7 @@ async fn main() -> Result<()> {
             systems: systems().await?,
             features: features().await?,
             jobs: default_jobs().await,
+            cores: std::thread::available_parallelism().map_or(1, usize::from),
         },
     };
 
