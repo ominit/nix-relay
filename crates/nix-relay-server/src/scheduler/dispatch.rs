@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 
 use nix_relay_protocol::{BuildId, ClientEvent, Job, RelayMessage};
 
@@ -60,8 +60,9 @@ impl Scheduler {
         if !self.has_free_slot() {
             return;
         }
+        self.update_shares();
         let mut ready = std::mem::take(&mut self.ready);
-        let mut held = BTreeSet::new();
+        let mut held = BTreeMap::new();
         let mut started = Vec::new();
         for urgency in &ready {
             if !self.has_free_slot() {
@@ -72,7 +73,10 @@ impl Scheduler {
                 continue;
             };
             let Some(worker) = self.pick_worker(node, &held) else {
-                held.extend(self.builders(node).map(|(id, _)| id));
+                for (id, worker) in self.builders(node) {
+                    let kept: &mut u64 = held.entry(id).or_default();
+                    *kept = worker.kept_for(node).max(*kept);
+                }
                 continue;
             };
             started.push(urgency.clone());

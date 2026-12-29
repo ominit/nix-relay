@@ -157,8 +157,12 @@ impl Measurements {
                         sent: now,
                         step,
                     };
-                    self.running
-                        .insert((worker, running.step.drv.clone()), running);
+                    let key = (worker, running.step.drv.clone());
+                    if let Some(replaced) = self.running.insert(key, running)
+                        && let Some(info) = self.workers.get(&worker)
+                    {
+                        self.save_step(&replaced, info, "replaced", None, None, now);
+                    }
                 }
             }
         }

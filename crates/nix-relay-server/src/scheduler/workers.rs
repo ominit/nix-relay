@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeMap;
 
 use nix_relay_protocol::{DrvPath, PlannedDerivation, Priority, WorkerInfo};
 
@@ -11,7 +11,7 @@ const MOST_CORES: usize = 1 << 16;
 pub struct Worker {
     pub info: WorkerInfo,
     pub cache_host: bool,
-    pub running: HashMap<DrvPath, Share>,
+    pub running: BTreeMap<DrvPath, Share>,
 }
 
 #[derive(Clone, Copy)]
@@ -53,16 +53,29 @@ impl Worker {
         counted.map(|share| share.millicores).sum()
     }
 
-    fn has_room(&self, node: &Node, held: bool) -> bool {
+    fn is_light(&self, share: &Share) -> bool {
+        share.millicores <= self.millicores() / 2
+    }
+
+    pub fn kept_for(&self, node: &Node) -> u64 {
+        let share = self.share(node);
+        if self.is_light(&share) {
+            share.millicores
+        } else {
+            0
+        }
+    }
+
+    fn has_room(&self, node: &Node, kept: Option<u64>) -> bool {
         let half = self.millicores() / 2;
         let full = self.millicores() * FULL_PERCENT / 100;
-        let light = |share: &Share| share.millicores < half;
         let step = self.share(node);
         let competing = |share: &Share| share.priority >= step.priority;
         let load = self.load(competing);
-        let fits = if light(&step) {
-            let lights = self.load(|share| light(share) && competing(share));
-            load + step.millicores <= full && (!held || lights + step.millicores <= half)
+        let fits = if self.is_light(&step) {
+            let lights = self.load(|share| self.is_light(share) && competing(share));
+            load + step.millicores <= full
+                && kept.is_none_or(|kept| lights + step.millicores + kept <= half)
         } else {
             load <= half
         };
@@ -83,6 +96,15 @@ impl Scheduler {
         self.workers.values().any(|w| w.free_slots() > 0)
     }
 
+    pub(super) fn update_shares(&mut self) {
+        for worker in self.workers.values_mut() {
+            for (drv, share) in &mut worker.running {
+                let node = self.nodes.get(drv);
+                share.priority = node.map_or(Priority::Background, |node| node.priority);
+            }
+        }
+    }
+
     pub(super) fn builders(&self, node: &Node) -> impl Iterator<Item = (WorkerId, &Worker)> {
         self.workers
             .iter()
@@ -90,9 +112,13 @@ impl Scheduler {
             .map(|(&id, w)| (id, w))
     }
 
-    pub(super) fn pick_worker(&self, node: &Node, held: &BTreeSet<WorkerId>) -> Option<WorkerId> {
+    pub(super) fn pick_worker(
+        &self,
+        node: &Node,
+        held: &BTreeMap<WorkerId, u64>,
+    ) -> Option<WorkerId> {
         self.builders(node)
-            .filter(|(id, w)| w.has_room(node, held.contains(id)))
+            .filter(|(id, w)| w.has_room(node, held.get(id).copied()))
             .map(|(id, w)| {
                 let pace = w.pace(node, self.history.speed(&w.info.machine));
                 (id, pace, w.millicores().saturating_sub(w.load(|_| true)))
@@ -108,8 +134,6 @@ impl Scheduler {
             && let Some(w) = self.workers.get_mut(&worker)
         {
             node.state = NodeState::Running(worker);
-            let mut running: Vec<DrvPath> = w.running.keys().cloned().collect();
-            running.sort();
             let sent = Sent {
                 drv: drv.to_owned(),
                 builds: node.builds.iter().copied().collect(),
@@ -117,7 +141,7 @@ impl Scheduler {
                 time: node.time,
                 millicores: node.millicores,
                 chain: node.chain,
-                running,
+                running: w.running.keys().cloned().collect(),
             };
             self.notes.push(Note::Sent(worker, sent));
             w.running.insert(drv.to_owned(), w.share(node));

@@ -66,12 +66,42 @@ fn light_builds_cannot_hold_up_a_heavy_one_forever() {
 fn light_builds_run_beside_one_that_fills_the_machine_but_heavy_ones_do_not() {
     let mut s = scheduler_with(history(&[
         ("huge", 100, 6400),
-        ("heavy", 50, 200),
+        ("heavy", 50, 250),
         ("light", 10, 1),
     ]));
     s.add_worker(1, sized("cache", 8, 8));
     let started = plan(&mut s, 1, &["huge", "heavy", "light"]);
     assert_eq!(started, ["huge", "light"].map(|name| (1, path(name))));
+}
+
+#[test]
+fn a_new_step_runs_beside_one_that_fills_a_machine_with_two_jobs() {
+    let mut s = scheduler_with(history(&[("huge", 100, 6400)]));
+    s.add_worker(1, sized("cache", 2, 8));
+    assert_eq!(plan(&mut s, 1, &["huge"]).len(), 1);
+    assert_eq!(plan(&mut s, 2, &["new"]), [(1, path("new"))]);
+}
+
+#[test]
+fn a_waiting_light_step_is_not_overtaken_by_smaller_ones() {
+    let tiny: Vec<String> = (0..50).map(|index| format!("tiny{index}")).collect();
+    let mut runs: Vec<(&str, u64, u64)> = tiny.iter().map(|name| (name.as_str(), 10, 10)).collect();
+    runs.extend([("huge", 7200, 57600), ("middle", 3600, 10800)]);
+    let mut s = scheduler_with(history(&runs));
+    s.add_worker(1, sized("cache", 8, 8));
+    plan(&mut s, 1, &["huge"]);
+    let names: Vec<&str> = tiny.iter().map(String::as_str).collect();
+    let running = plan(&mut s, 2, &names);
+    assert_eq!(running.len(), 4);
+    assert!(plan(&mut s, 3, &["middle"]).is_empty());
+    let mut next = Vec::new();
+    for (worker, drv) in running {
+        next.extend(jobs(&s.built(worker, &drv, succeeded("x"))));
+        if !next.is_empty() {
+            break;
+        }
+    }
+    assert_eq!(next, [(1, path("middle"))]);
 }
 
 #[test]

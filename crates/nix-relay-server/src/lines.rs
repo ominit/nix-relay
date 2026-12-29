@@ -17,17 +17,18 @@ struct Output {
     file: File,
     size: u64,
     limit: u64,
+    torn: bool,
 }
 
 impl Lines {
     pub fn open(path: PathBuf, limit: u64) -> Result<Self> {
-        let mut file = append_to(&path)?;
-        end_torn_line(&mut file)?;
+        let file = append_to(&path)?;
         let output = Output {
             size: file.metadata()?.len(),
             path,
             file,
             limit,
+            torn: true,
         };
         let (lines, received) = channel();
         thread::Builder::new()
@@ -67,8 +68,13 @@ impl Output {
             self.file = append_to(&self.path)?;
             self.size = 0;
         }
+        if self.torn {
+            end_torn_line(&mut self.file)?;
+        }
         self.size += length;
-        self.file.write_all(line)
+        let written = self.file.write_all(line);
+        self.torn = written.is_err();
+        written
     }
 }
 

@@ -194,7 +194,7 @@ impl Scheduler {
             Worker {
                 info,
                 cache_host,
-                running: HashMap::new(),
+                running: BTreeMap::new(),
             },
         );
         actions.extend(self.dispatch());
