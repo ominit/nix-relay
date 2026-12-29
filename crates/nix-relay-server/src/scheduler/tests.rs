@@ -3,6 +3,7 @@ use nix_relay_protocol::{InputOutputs, Job, Usage};
 use super::*;
 
 mod priority;
+mod random;
 
 const CACHE: &str = "http://cache";
 
@@ -77,6 +78,13 @@ pub(super) fn drv(name: &str, inputs: &[&str]) -> PlannedDerivation {
         inputs: inputs.iter().map(|i| (path(i), wanted())).collect(),
         known: Vec::new(),
         resolve: false,
+    }
+}
+
+pub(super) fn needs_kvm(derivation: PlannedDerivation) -> PlannedDerivation {
+    PlannedDerivation {
+        features: vec!["kvm".to_owned()],
+        ..derivation
     }
 }
 

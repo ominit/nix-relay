@@ -1,16 +1,12 @@
-use std::{
-    fs::File,
-    io::{BufWriter, ErrorKind, Result, Write},
-    path::Path,
-};
+use std::{io::ErrorKind, path::Path};
 
 use serde::{Deserialize, Serialize};
 
 use super::{Run, Runs, keep};
-use crate::lines::{Lines, line};
+use crate::lines::{Lines, rotated};
 
 const FILE: &str = "history.jsonl";
-const COMPACTED: &str = "history.jsonl.new";
+const LIMIT: u64 = 16 * 1024 * 1024;
 
 #[derive(Serialize, Deserialize)]
 struct Line<Name, Run> {
@@ -29,19 +25,16 @@ impl Journal {
 
 pub fn open(dir: &Path, runs: &mut Runs) -> Option<Journal> {
     let path = dir.join(FILE);
-    match std::fs::read(&path) {
-        Ok(saved) => {
-            load(&saved, runs);
-            if let Err(error) = compact(dir, runs) {
-                tracing::warn!(%error, "could not compact the build history");
+    for path in [&rotated(&path), &path] {
+        match std::fs::read(path) {
+            Ok(saved) => load(&saved, runs),
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => {
+                tracing::warn!(%error, path = %path.display(), "could not read the build history");
             }
         }
-        Err(error) if error.kind() == ErrorKind::NotFound => {}
-        Err(error) => {
-            tracing::warn!(%error, path = %path.display(), "could not read the build history")
-        }
     }
-    match Lines::open(path, None) {
+    match Lines::open(path, LIMIT) {
         Ok(lines) => Some(Journal(lines)),
         Err(error) => {
             tracing::warn!(%error, "keeping new build times in memory only");
@@ -62,18 +55,6 @@ fn load(saved: &[u8], runs: &mut Runs) {
             }
         }
     }
-}
-
-fn compact(dir: &Path, runs: &Runs) -> Result<()> {
-    let compacted = dir.join(COMPACTED);
-    let mut file = BufWriter::new(File::create(&compacted)?);
-    for (name, runs) in runs {
-        for run in runs {
-            file.write_all(&line(&Line { name, run })?)?;
-        }
-    }
-    file.into_inner()?.sync_all()?;
-    std::fs::rename(compacted, dir.join(FILE))
 }
 
 #[cfg(test)]

@@ -2,8 +2,8 @@ use std::collections::VecDeque;
 
 use super::*;
 use crate::scheduler::tests::{
-    drv, evaluating, history, info, jobs, path, planned, scheduler, scheduler_with, succeeded,
-    usage,
+    drv, evaluating, history, info, jobs, needs_kvm, path, planned, scheduler, scheduler_with,
+    succeeded, usage,
 };
 
 fn sized(name: &str, jobs: usize, cores: usize) -> WorkerInfo {
@@ -63,10 +63,80 @@ fn light_builds_cannot_hold_up_a_heavy_one_forever() {
 }
 
 #[test]
-fn a_build_that_wants_more_cores_than_there_are_runs_on_an_idle_machine() {
-    let mut s = scheduler_with(history(&[("huge", 100, 6400), ("light", 10, 10)]));
-    s.add_worker(1, sized("cache", 4, 4));
-    assert_eq!(plan(&mut s, 1, &["huge", "light"]), [(1, path("huge"))]);
+fn light_builds_run_beside_one_that_fills_the_machine_but_heavy_ones_do_not() {
+    let mut s = scheduler_with(history(&[
+        ("huge", 100, 6400),
+        ("heavy", 50, 200),
+        ("light", 10, 1),
+    ]));
+    s.add_worker(1, sized("cache", 8, 8));
+    let started = plan(&mut s, 1, &["huge", "heavy", "light"]);
+    assert_eq!(started, ["huge", "light"].map(|name| (1, path(name))));
+}
+
+#[test]
+fn a_machine_is_full_at_one_and_a_half_times_its_cores() {
+    let lights: Vec<String> = (0..30).map(|index| format!("light{index}")).collect();
+    let mut runs: Vec<(&str, u64, u64)> =
+        lights.iter().map(|name| (name.as_str(), 10, 10)).collect();
+    runs.push(("heavy", 1000, 8000));
+    let mut s = scheduler_with(history(&runs));
+    s.add_worker(1, sized("cache", 40, 8));
+    let names: Vec<&str> = runs.iter().map(|&(name, ..)| name).collect();
+    assert_eq!(plan(&mut s, 1, &names).len(), 5);
+}
+
+#[test]
+fn a_heavy_build_starts_where_a_slot_frees_first() {
+    let lights: Vec<String> = (0..100).map(|index| format!("light{index}")).collect();
+    let mut runs: Vec<(&str, u64, u64)> =
+        lights.iter().map(|name| (name.as_str(), 10, 10)).collect();
+    runs.extend([("heavy", 1000, 8000), ("tiny1", 10, 1), ("tiny2", 10, 1)]);
+    let mut s = scheduler_with(history(&runs));
+    let mut slots_full = sized("cache", 2, 8);
+    slots_full.features.push("kvm".to_owned());
+    s.add_worker(1, slots_full);
+    s.add_worker(2, sized("other", 8, 8));
+    let tiny = ["tiny1", "tiny2"].map(|name| needs_kvm(drv(name, &[])));
+    let w = evaluating(&mut s, 1);
+    let started = jobs(&s.evaluated(w, 1, planned(tiny.to_vec())));
+    assert_eq!(started.len(), 2);
+
+    let names: Vec<&str> = lights.iter().map(String::as_str).collect();
+    let mut running = VecDeque::from(plan(&mut s, 2, &names));
+    assert!(plan(&mut s, 3, &["heavy"]).is_empty());
+    for _ in 0..8 {
+        let (worker, drv) = running.pop_front().unwrap();
+        running.extend(jobs(&s.built(worker, &drv, succeeded("x"))));
+    }
+    assert!(running.contains(&(2, path("heavy"))));
+}
+
+#[test]
+fn a_busy_fast_machine_loses_to_an_idle_slower_one() {
+    let mut history = history(&[("wide", 100, 800), ("half", 100, 400)]);
+    for name in ["x", "y", "z"] {
+        history.record(&path(name), "fast", &usage(10, 10));
+        history.record(&path(name), "cache", &usage(13, 13));
+    }
+    let mut s = scheduler_with(history);
+    s.add_worker(1, sized("cache", 8, 8));
+    let mut fast = sized("fast", 8, 8);
+    fast.features.push("kvm".to_owned());
+    s.add_worker(2, fast);
+    let w = evaluating(&mut s, 1);
+    let half = needs_kvm(drv("half", &[]));
+    let started = jobs(&s.evaluated(w, 1, planned(vec![half])));
+    assert_eq!(started, [(2, path("half"))]);
+    assert_eq!(plan(&mut s, 2, &["wide"]), [(1, path("wide"))]);
+}
+
+#[test]
+fn an_absurd_core_count_is_survivable() {
+    let mut s = scheduler_with(history(&[("a", 1, 1000), ("b", 1, 1000)]));
+    s.add_worker(1, sized("cache", usize::MAX, usize::MAX));
+    assert_eq!(plan(&mut s, 1, &["a", "b", "c", "d"]).len(), 4);
+    s.add_worker(2, sized("none", 0, 0));
 }
 
 #[test]

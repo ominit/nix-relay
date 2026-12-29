@@ -21,7 +21,7 @@ fn a_full_file_replaces_the_old_one() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("lines.jsonl");
     std::fs::write(&path, "before\n").unwrap();
-    let lines = Lines::open(path.clone(), Some(LIMIT)).unwrap();
+    let lines = Lines::open(path.clone(), LIMIT).unwrap();
     for number in 1000..1050 {
         lines.append(&number);
     }
@@ -43,7 +43,7 @@ fn a_file_that_cannot_be_replaced_stops_growing_until_it_can() {
     let path = dir.path().join("lines.jsonl");
     let blocked = dir.path().join("lines.old.jsonl");
     std::fs::create_dir(&blocked).unwrap();
-    let lines = Lines::open(path.clone(), Some(LIMIT)).unwrap();
+    let lines = Lines::open(path.clone(), LIMIT).unwrap();
     for number in 1000..1050 {
         lines.append(&number);
     }
@@ -54,4 +54,16 @@ fn a_file_that_cannot_be_replaced_stops_growing_until_it_can() {
         read(&path).contains("later")
     });
     assert!(read(&blocked).len() as u64 <= LIMIT);
+}
+
+#[test]
+fn a_torn_last_line_costs_no_new_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("lines.jsonl");
+    for before in ["1\n{\"to", "1\n2\n"] {
+        std::fs::write(&path, before).unwrap();
+        Lines::open(path.clone(), LIMIT).unwrap().append(&3);
+        let expected = format!("{}\n3\n", before.trim_end());
+        wait_until(|| read(&path) == expected);
+    }
 }

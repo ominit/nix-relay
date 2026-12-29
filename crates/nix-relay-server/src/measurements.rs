@@ -39,6 +39,7 @@ pub struct Sent {
 
 pub struct Measurements {
     lines: Lines,
+    started: u64,
     workers: HashMap<WorkerId, WorkerInfo>,
     ready: HashMap<DrvPath, u64>,
     running: HashMap<(WorkerId, DrvPath), Running>,
@@ -65,6 +66,7 @@ struct Build {
 #[serde(tag = "type", rename_all = "snake_case")]
 enum Record<'a> {
     Step {
+        relay_started: u64,
         #[serde(flatten)]
         step: &'a Sent,
         key: String,
@@ -76,10 +78,12 @@ enum Record<'a> {
         ready: Option<u64>,
         sent: u64,
         finished: u64,
+        outcome: &'a str,
         error: Option<&'a str>,
         usage: Option<&'a Usage>,
     },
     Build {
+        relay_started: u64,
         build: BuildId,
         #[serde(flatten)]
         times: &'a Build,
@@ -89,10 +93,11 @@ enum Record<'a> {
 }
 
 impl Measurements {
-    pub fn open(dir: &Path) -> Option<Self> {
-        match Lines::open(dir.join(FILE), Some(LIMIT)) {
+    pub fn open(dir: &Path, started: u64) -> Option<Self> {
+        match Lines::open(dir.join(FILE), LIMIT) {
             Ok(lines) => Some(Self {
                 lines,
+                started,
                 workers: HashMap::new(),
                 ready: HashMap::new(),
                 running: HashMap::new(),
@@ -109,8 +114,7 @@ impl Measurements {
         if let Event::WorkerJoined { id, info, .. } = event {
             self.workers.insert(*id, info.clone());
         } else if let Event::WorkerLeft { id } = event {
-            self.workers.remove(id);
-            self.running.retain(|(worker, _), _| worker != id);
+            self.worker_left(*id, now);
         } else if let Event::Worker { id, message } = event {
             if let WorkerMessage::Built { drv, result } = message {
                 self.step_finished(*id, drv, result, now);
@@ -183,27 +187,55 @@ impl Measurements {
     }
 
     fn step_finished(&mut self, id: WorkerId, drv: &str, result: &BuildResult, now: u64) {
-        let Some(Running { step, ready, sent }) = self.running.remove(&(id, drv.to_owned())) else {
-            return;
-        };
-        let Some(worker) = self.workers.get(&id) else {
-            return;
-        };
-        let (usage, error) = match result {
-            BuildResult::Succeeded { usage, .. } => (usage.as_deref(), None),
-            BuildResult::Failed { error } => (None, Some(error.as_str())),
-        };
+        if let Some(running) = self.running.remove(&(id, drv.to_owned()))
+            && let Some(worker) = self.workers.get(&id)
+        {
+            match result {
+                BuildResult::Succeeded { usage, .. } => {
+                    self.save_step(&running, worker, "succeeded", usage.as_deref(), None, now);
+                }
+                BuildResult::Failed { error } => {
+                    self.save_step(&running, worker, "failed", None, Some(error), now);
+                }
+            }
+        }
+    }
+
+    fn worker_left(&mut self, id: WorkerId, now: u64) {
+        let lost: Vec<Running> = self
+            .running
+            .extract_if(|&(worker, _), _| worker == id)
+            .map(|(_, running)| running)
+            .collect();
+        if let Some(worker) = self.workers.remove(&id) {
+            for running in lost {
+                self.save_step(&running, &worker, "lost", None, None, now);
+            }
+        }
+    }
+
+    fn save_step(
+        &self,
+        running: &Running,
+        worker: &WorkerInfo,
+        outcome: &str,
+        usage: Option<&Usage>,
+        error: Option<&str>,
+        now: u64,
+    ) {
         self.lines.append(&Record::Step {
-            key: key(drv),
-            step: &step,
+            relay_started: self.started,
+            key: key(&running.step.drv),
+            step: &running.step,
             machine: &worker.machine,
             worker: &worker.name,
             cores: worker.cores,
             jobs: worker.jobs,
             memory: worker.memory,
-            ready,
-            sent,
+            ready: running.ready,
+            sent: running.sent,
             finished: now,
+            outcome,
             error,
             usage,
         });
@@ -212,6 +244,7 @@ impl Measurements {
     fn build_finished(&mut self, id: BuildId, outcome: &str, now: u64) {
         if let Some(times) = self.builds.remove(&id) {
             self.lines.append(&Record::Build {
+                relay_started: self.started,
                 build: id,
                 times: &times,
                 finished: now,

@@ -26,7 +26,7 @@ fn wait_for_lines(dir: &Path, count: usize) -> String {
         if saved.lines().count() == count && saved.ends_with('\n') {
             return saved;
         }
-        assert!(Instant::now() < deadline, "{saved}");
+        assert!(Instant::now() < deadline, "{} lines", saved.lines().count());
         thread::sleep(Duration::from_millis(5));
     }
 }
@@ -42,18 +42,34 @@ fn runs_survive_a_restart() {
 }
 
 #[test]
-fn a_restart_keeps_only_the_last_runs_and_goes_on_appending() {
+fn a_full_history_moves_aside_and_still_counts() {
     let dir = tempfile::tempdir().unwrap();
     let mut history = History::open(Some(dir.path()));
-    for time in 1..=25 {
-        record(&mut history, time);
-    }
-    wait_for_lines(dir.path(), 25);
+    record(&mut history, 40);
+    let line = wait_for_lines(dir.path(), 1);
+    let padding = "\n".repeat(usize::try_from(LIMIT).unwrap() - line.len());
+    std::fs::write(dir.path().join(FILE), line + &padding).unwrap();
+
     let mut history = History::open(Some(dir.path()));
+    record(&mut history, 60);
+    wait_for_lines(dir.path(), 1);
+    assert_eq!(History::open(Some(dir.path())).estimate(DRV), estimate(50));
+}
+
+#[test]
+fn runs_moved_aside_are_older_than_the_rest() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(FILE);
+    let mut history = History::open(Some(dir.path()));
+    record(&mut history, 1000);
+    wait_for_lines(dir.path(), 1);
+    std::fs::rename(&path, rotated(&path)).unwrap();
+    let mut history = History::open(Some(dir.path()));
+    for _ in 0..10 {
+        record(&mut history, 40);
+    }
     wait_for_lines(dir.path(), 10);
-    record(&mut history, 5);
-    wait_for_lines(dir.path(), 11);
-    assert!(!dir.path().join(COMPACTED).exists());
+    assert_eq!(History::open(Some(dir.path())).estimate(DRV), estimate(40));
 }
 
 #[test]
@@ -67,7 +83,6 @@ fn unreadable_lines_are_skipped() {
     saved.extend(&line.as_bytes()[..20]);
     std::fs::write(dir.path().join(FILE), saved).unwrap();
     assert_eq!(History::open(Some(dir.path())).estimate(DRV), estimate(40));
-    wait_for_lines(dir.path(), 1);
 }
 
 #[test]

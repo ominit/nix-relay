@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use nix_relay_protocol::{BuildId, ClientEvent, Job, RelayMessage};
 
 use super::{Action, ExpansionState, Phase, Scheduler};
@@ -59,7 +61,7 @@ impl Scheduler {
             return;
         }
         let mut ready = std::mem::take(&mut self.ready);
-        let mut claims = Vec::new();
+        let mut held = BTreeSet::new();
         let mut started = Vec::new();
         for urgency in &ready {
             if !self.has_free_slot() {
@@ -69,8 +71,8 @@ impl Scheduler {
             let Some(node) = self.nodes.get(drv) else {
                 continue;
             };
-            let Some(worker) = self.pick_worker(node, &claims) else {
-                claims.extend(self.claim_worker(node, &claims));
+            let Some(worker) = self.pick_worker(node, &held) else {
+                held.extend(self.builders(node).map(|(id, _)| id));
                 continue;
             };
             started.push(urgency.clone());
@@ -85,7 +87,7 @@ impl Scheduler {
             };
             let builds: Vec<BuildId> = node.builds.iter().copied().collect();
             let name = self.worker_name(worker);
-            self.occupy(worker, drv, &claims);
+            self.occupy(worker, drv);
             actions.push(Action::Worker(worker, RelayMessage::Build { job }));
             for build in builds {
                 actions.push(Action::Client(

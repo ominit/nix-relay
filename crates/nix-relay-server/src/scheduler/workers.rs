@@ -1,9 +1,12 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use nix_relay_protocol::{DrvPath, PlannedDerivation, Priority, WorkerInfo};
 
 use super::{Node, NodeState, Scheduler, WorkerId};
 use crate::measurements::{Note, Sent};
+
+const FULL_PERCENT: u64 = 150;
+const MOST_CORES: usize = 1 << 16;
 
 pub struct Worker {
     pub info: WorkerInfo,
@@ -11,14 +14,10 @@ pub struct Worker {
     pub running: HashMap<DrvPath, Share>,
 }
 
+#[derive(Clone, Copy)]
 pub struct Share {
     millicores: u64,
-    beside_claim: bool,
-}
-
-pub struct Claim {
-    worker: WorkerId,
-    millicores: u64,
+    priority: Priority,
 }
 
 impl Worker {
@@ -27,50 +26,55 @@ impl Worker {
             && drv.features.iter().all(|f| self.info.features.contains(f))
     }
 
-    pub fn free_slots(&self) -> usize {
-        self.info.jobs.max(1).saturating_sub(self.running.len())
+    fn jobs(&self) -> usize {
+        self.info.jobs.max(1)
+    }
+
+    fn free_slots(&self) -> usize {
+        self.jobs().saturating_sub(self.running.len())
     }
 
     fn millicores(&self) -> u64 {
-        self.info.cores as u64 * 1000
+        self.info.cores.min(MOST_CORES) as u64 * 1000
     }
 
-    fn free_millicores(&self) -> u64 {
-        self.millicores()
-            .saturating_sub(self.running.values().map(|share| share.millicores).sum())
+    fn share(&self, node: &Node) -> Share {
+        Share {
+            millicores: node
+                .millicores
+                .unwrap_or_else(|| self.millicores() / self.jobs() as u64)
+                .min(self.millicores()),
+            priority: node.priority,
+        }
     }
 
-    fn share(&self, node: &Node) -> u64 {
-        node.millicores
-            .unwrap_or_else(|| self.millicores() / self.info.jobs.max(1) as u64)
-            .min(self.millicores())
+    fn load(&self, counts: impl Fn(&Share) -> bool) -> u64 {
+        let counted = self.running.values().filter(|share| counts(share));
+        counted.map(|share| share.millicores).sum()
     }
 
-    fn needed(&self, node: &Node) -> u64 {
-        self.share(node).min(self.millicores() / 2)
-    }
-
-    fn has_room(&self, node: &Node) -> bool {
-        self.free_slots() > 0 && self.needed(node) <= self.free_millicores()
-    }
-
-    fn has_room_beside(&self, claim: &Claim, node: &Node) -> bool {
-        let beside = || self.running.values().filter(|share| share.beside_claim);
-        let millicores: u64 = beside().map(|share| share.millicores).sum();
-        beside().count() + 2 <= self.info.jobs
-            && millicores + self.share(node) + claim.millicores <= self.millicores()
-    }
-
-    fn blocked_by_others(&self, node: &Node) -> u64 {
-        let others = self.running.values().filter(|share| !share.beside_claim);
-        let millicores: u64 = others.map(|share| share.millicores).sum();
-        (millicores + self.needed(node)).saturating_sub(self.millicores())
+    fn has_room(&self, node: &Node, held: bool) -> bool {
+        let half = self.millicores() / 2;
+        let full = self.millicores() * FULL_PERCENT / 100;
+        let light = |share: &Share| share.millicores < half;
+        let step = self.share(node);
+        let competing = |share: &Share| share.priority >= step.priority;
+        let load = self.load(competing);
+        let fits = if light(&step) {
+            let lights = self.load(|share| light(share) && competing(share));
+            load + step.millicores <= full && (!held || lights + step.millicores <= half)
+        } else {
+            load <= half
+        };
+        fits && self.free_slots() > 0
     }
 
     fn pace(&self, node: &Node, speed: f64) -> f64 {
-        let share = self.share(node);
-        let slowed = share as f64 / node.millicores.unwrap_or(share).max(1) as f64;
-        (speed * slowed * 10.0).round()
+        let wanted = node
+            .millicores
+            .unwrap_or_else(|| self.share(node).millicores);
+        let crowd = (self.load(|_| true) as f64 + wanted as f64) / self.millicores() as f64;
+        (speed / crowd.max(1.0) * 10.0).round()
     }
 }
 
@@ -79,18 +83,19 @@ impl Scheduler {
         self.workers.values().any(|w| w.free_slots() > 0)
     }
 
-    pub(super) fn pick_worker(&self, node: &Node, claims: &[Claim]) -> Option<WorkerId> {
+    pub(super) fn builders(&self, node: &Node) -> impl Iterator<Item = (WorkerId, &Worker)> {
         self.workers
             .iter()
-            .filter(|&(&id, w)| {
-                w.has_room(node)
-                    && w.can_build(&node.spec)
-                    && respected(node, claims)
-                        .all(|claim| claim.worker != id || w.has_room_beside(claim, node))
-            })
-            .map(|(&id, w)| {
+            .filter(|(_, w)| w.can_build(&node.spec))
+            .map(|(&id, w)| (id, w))
+    }
+
+    pub(super) fn pick_worker(&self, node: &Node, held: &BTreeSet<WorkerId>) -> Option<WorkerId> {
+        self.builders(node)
+            .filter(|(id, w)| w.has_room(node, held.contains(id)))
+            .map(|(id, w)| {
                 let pace = w.pace(node, self.history.speed(&w.info.machine));
-                (id, pace, w.free_millicores())
+                (id, pace, w.millicores().saturating_sub(w.load(|_| true)))
             })
             .max_by(|(_, pace, free), (_, other_pace, other_free)| {
                 pace.total_cmp(other_pace).then(free.cmp(other_free))
@@ -98,31 +103,11 @@ impl Scheduler {
             .map(|(id, ..)| id)
     }
 
-    pub(super) fn claim_worker(&self, node: &Node, claims: &[Claim]) -> Option<Claim> {
-        if node.priority == Priority::Background && !claims.is_empty() {
-            return None;
-        }
-        self.workers
-            .iter()
-            .filter(|(id, w)| {
-                w.can_build(&node.spec) && claims.iter().all(|claim| claim.worker != **id)
-            })
-            .min_by_key(|(_, w)| w.blocked_by_others(node))
-            .map(|(&worker, w)| Claim {
-                worker,
-                millicores: w.needed(node),
-            })
-    }
-
-    pub(super) fn occupy(&mut self, worker: WorkerId, drv: &str, claims: &[Claim]) {
+    pub(super) fn occupy(&mut self, worker: WorkerId, drv: &str) {
         if let Some(node) = self.nodes.get_mut(drv)
             && let Some(w) = self.workers.get_mut(&worker)
         {
             node.state = NodeState::Running(worker);
-            let share = Share {
-                millicores: w.share(node),
-                beside_claim: respected(node, claims).any(|claim| claim.worker == worker),
-            };
             let mut running: Vec<DrvPath> = w.running.keys().cloned().collect();
             running.sort();
             let sent = Sent {
@@ -135,17 +120,9 @@ impl Scheduler {
                 running,
             };
             self.notes.push(Note::Sent(worker, sent));
-            w.running.insert(drv.to_owned(), share);
+            w.running.insert(drv.to_owned(), w.share(node));
         }
     }
-}
-
-fn respected<'a>(node: &Node, claims: &'a [Claim]) -> impl Iterator<Item = &'a Claim> {
-    let count = match node.priority {
-        Priority::OnDemand => 1,
-        Priority::Background => claims.len(),
-    };
-    claims.iter().take(count)
 }
 
 #[cfg(test)]

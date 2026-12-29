@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
 
 use crate::scheduler::tests::{
-    drv, evaluating, history, info, jobs, path, planned, scheduler_with, succeeded,
+    built_at, drv, dynamic, evaluating, floating, history, info, jobs, path, planned,
+    scheduler_with, succeeded,
 };
 
 #[test]
@@ -91,4 +92,30 @@ fn every_chain_is_the_longest_one_when_builds_overlap() {
     for (name, chain) in expected {
         assert_eq!(s.nodes[&path(name)].chain.as_secs(), chain, "{name}");
     }
+}
+
+#[test]
+fn a_planned_step_inherits_from_one_that_already_waits_for_it() {
+    let mut s = scheduler_with(history(&[
+        ("top", 1000, 1000),
+        ("maker", 1000, 1000),
+        ("busy", 500, 500),
+        ("long", 100, 100),
+        ("made", 1, 1),
+    ]));
+    s.add_worker(1, info("cache", 1));
+    let w = evaluating(&mut s, 1);
+    let derivations = vec![
+        dynamic("top", "maker"),
+        floating("maker", &[]),
+        drv("busy", &[]),
+    ];
+    s.evaluated(w, 1, planned(derivations));
+    let actions = s.built(1, &path("maker"), built_at(&path("made")));
+    assert_eq!(jobs(&actions), vec![(1, path("busy"))]);
+
+    let w = evaluating(&mut s, 2);
+    s.evaluated(w, 2, planned(vec![floating("made", &[]), drv("long", &[])]));
+    let actions = s.built(1, &path("busy"), succeeded("busy"));
+    assert_eq!(jobs(&actions), vec![(1, path("made"))]);
 }

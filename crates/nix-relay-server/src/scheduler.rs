@@ -576,6 +576,13 @@ impl Scheduler {
         for drv in &added {
             self.advance_all(drv, actions);
         }
+        let waiting: Vec<DrvPath> = self
+            .expansions
+            .iter()
+            .filter(|((_, drv), _)| added.binary_search(drv).is_ok())
+            .flat_map(|(_, expansion)| expansion.waiting.iter().cloned())
+            .collect();
+        added.extend(waiting);
         self.extend_chains(&added);
         self.finish_if_done(build, actions);
     }

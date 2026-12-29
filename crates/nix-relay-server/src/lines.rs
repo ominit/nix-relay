@@ -1,6 +1,6 @@
 use std::{
     fs::{File, OpenOptions},
-    io::{ErrorKind, Result, Write},
+    io::{ErrorKind, Read, Result, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::mpsc::{Receiver, Sender, channel},
     thread,
@@ -16,12 +16,13 @@ struct Output {
     path: PathBuf,
     file: File,
     size: u64,
-    limit: Option<u64>,
+    limit: u64,
 }
 
 impl Lines {
-    pub fn open(path: PathBuf, limit: Option<u64>) -> Result<Self> {
-        let file = append_to(&path)?;
+    pub fn open(path: PathBuf, limit: u64) -> Result<Self> {
+        let mut file = append_to(&path)?;
+        end_torn_line(&mut file)?;
         let output = Output {
             size: file.metadata()?.len(),
             path,
@@ -58,8 +59,8 @@ impl Output {
 
     fn write(&mut self, line: &[u8]) -> Result<()> {
         let length = line.len() as u64;
-        if self.limit.is_some_and(|limit| self.size + length > limit) {
-            match std::fs::rename(&self.path, self.path.with_extension("old.jsonl")) {
+        if self.size + length > self.limit {
+            match std::fs::rename(&self.path, rotated(&self.path)) {
                 Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
                 Ok(()) | Err(_) => {}
             }
@@ -71,14 +72,35 @@ impl Output {
     }
 }
 
-pub fn line(value: &impl Serialize) -> Result<Vec<u8>> {
+fn line(value: &impl Serialize) -> Result<Vec<u8>> {
     let mut line = serde_json::to_vec(value)?;
     line.push(b'\n');
     Ok(line)
 }
 
+pub fn rotated(path: &Path) -> PathBuf {
+    path.with_extension("old.jsonl")
+}
+
 fn append_to(path: &Path) -> Result<File> {
-    OpenOptions::new().create(true).append(true).open(path)
+    OpenOptions::new()
+        .read(true)
+        .create(true)
+        .append(true)
+        .open(path)
+}
+
+fn end_torn_line(file: &mut File) -> Result<()> {
+    if file.metadata()?.len() == 0 {
+        return Ok(());
+    }
+    let mut last = [0];
+    file.seek(SeekFrom::End(-1))?;
+    file.read_exact(&mut last)?;
+    if last != *b"\n" {
+        file.write_all(b"\n")?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

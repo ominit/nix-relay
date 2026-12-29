@@ -79,7 +79,7 @@ fn saved(dir: &Path, count: usize) -> Vec<Value> {
 #[test]
 fn finished_steps_are_saved_with_their_times_and_usage() {
     let dir = tempfile::tempdir().unwrap();
-    let mut measurements = Measurements::open(dir.path()).unwrap();
+    let mut measurements = Measurements::open(dir.path(), 5).unwrap();
     join(&mut measurements);
     measurements.after(vec![Note::Ready(DRV.to_owned())], &[], 10);
     measurements.after(vec![sent()], &[], 20);
@@ -104,6 +104,7 @@ fn finished_steps_are_saved_with_their_times_and_usage() {
     let saved = saved(dir.path(), 2);
     let expected = json!({
         "type": "step",
+        "relay_started": 5,
         "drv": DRV,
         "key": "a",
         "builds": [7],
@@ -120,10 +121,12 @@ fn finished_steps_are_saved_with_their_times_and_usage() {
         "millicores": 1500,
         "chain": Duration::from_secs(9),
         "running": ["other"],
+        "outcome": "succeeded",
         "error": null,
         "usage": usage,
     });
     assert_eq!(saved[0], expected);
+    assert_eq!(saved[1]["outcome"], "failed");
     assert_eq!(saved[1]["error"], "exit 1");
     assert_eq!(saved[1]["ready"], Value::Null);
 }
@@ -131,7 +134,7 @@ fn finished_steps_are_saved_with_their_times_and_usage() {
 #[test]
 fn finished_builds_are_saved_with_their_phases() {
     let dir = tempfile::tempdir().unwrap();
-    let mut measurements = Measurements::open(dir.path()).unwrap();
+    let mut measurements = Measurements::open(dir.path(), 5).unwrap();
     measurements.before(&submit(7), 10);
     let worker = "builder".to_owned();
     let evaluating = Action::Client(7, ClientEvent::Evaluating { worker });
@@ -162,6 +165,7 @@ fn finished_builds_are_saved_with_their_phases() {
     let saved = saved(dir.path(), 2);
     let expected = json!({
         "type": "build",
+        "relay_started": 5,
         "build": 7,
         "priority": "on_demand",
         "submitted": 10,
@@ -177,14 +181,18 @@ fn finished_builds_are_saved_with_their_phases() {
 }
 
 #[test]
-fn steps_that_never_finish_are_forgotten() {
+fn steps_whose_worker_left_are_saved_as_lost() {
     let dir = tempfile::tempdir().unwrap();
-    let mut measurements = Measurements::open(dir.path()).unwrap();
+    let mut measurements = Measurements::open(dir.path(), 5).unwrap();
     join(&mut measurements);
     measurements.after(vec![sent()], &[], 10);
     measurements.before(&Event::WorkerLeft { id: 1 }, 20);
     let drv = || DRV.to_owned();
     measurements.after(vec![Note::Ready(drv()), Note::Dropped(drv())], &[], 30);
+    let saved = saved(dir.path(), 1);
+    assert_eq!(saved[0]["outcome"], "lost");
+    assert_eq!(saved[0]["worker"], "builder");
+    assert_eq!(saved[0]["finished"], 20);
     assert!(measurements.running.is_empty());
     assert!(measurements.ready.is_empty());
 }

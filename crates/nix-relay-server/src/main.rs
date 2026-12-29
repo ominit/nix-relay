@@ -28,7 +28,7 @@ use tracing_subscriber::EnvFilter;
 
 use crate::{
     history::History,
-    measurements::Measurements,
+    measurements::{Measurements, unix_ms},
     relay::{Event, Relay},
 };
 
@@ -69,7 +69,7 @@ async fn main() -> Result<()> {
     let state_directory = std::env::var_os("STATE_DIRECTORY");
     let state_directory = state_directory.as_deref().map(Path::new);
     let history = History::open(state_directory);
-    let measurements = state_directory.and_then(Measurements::open);
+    let measurements = state_directory.and_then(|dir| Measurements::open(dir, unix_ms()));
     let ids = Arc::new(AtomicU64::new(1));
     let (events, rx) = mpsc::channel(1024);
     tokio::spawn(
