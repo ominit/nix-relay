@@ -37,6 +37,7 @@
     };
     worker = {
       imports = [common];
+      nix.settings.substituters = ["http://cachehost:5000"];
       nix.package = (import nixpkgsWithBuildTimings {inherit (pkgs.stdenv.hostPlatform) system;}).nixVersions.git;
       system.tools.nixos-rebuild.enable = false;
       services.nix-relay.worker.enable = true;
@@ -47,7 +48,6 @@
       nodes = {
         cachehost = {
           imports = [worker];
-          systemd.services.nix-relay-server.preStart = ''test -w "$STATE_DIRECTORY"'';
           services.nix-relay.server = {
             enable = true;
             cacheUrl = "http://cachehost:5000";
@@ -60,7 +60,10 @@
 
         builder = {
           imports = [worker];
-          nix.settings.system-features = ["gc-gate"];
+          nix.settings = {
+            system-features = ["gc-gate"];
+            extra-sandbox-paths = ["/coreutils=${pkgs.coreutils}"];
+          };
         };
 
         client = {
@@ -71,12 +74,25 @@
       };
 
       testScript = ''
+        import json
+
+        def wait_for_workers():
+            cachehost.wait_for_unit("nix-relay-server.service")
+            run = cachehost.succeed("systemctl show --property InvocationID --value nix-relay-server").strip()
+            for worker in ["cachehost", "builder"]:
+                cachehost.wait_until_succeeds(f"journalctl _SYSTEMD_INVOCATION_ID={run} | grep -q 'worker joined.*worker={worker}'")
+
+        def measured_steps():
+            lines = cachehost.succeed("cat /var/lib/nix-relay/measurements.jsonl").splitlines()
+            return [record for record in map(json.loads, lines) if record["type"] == "step"]
+
+        def seconds(duration):
+            return duration["secs"] + duration["nanos"] / 1e9
+
         start_all()
 
         cachehost.wait_for_unit("harmonia.socket")
-        cachehost.wait_for_unit("nix-relay-server.service")
-        cachehost.wait_until_succeeds("journalctl -u nix-relay-server | grep -q 'worker joined.*worker=cachehost'")
-        cachehost.wait_until_succeeds("journalctl -u nix-relay-server | grep -q 'worker joined.*worker=builder'")
+        wait_for_workers()
 
         client.wait_for_unit("multi-user.target")
         client.succeed(
@@ -92,9 +108,13 @@
             assert "building 6 derivations" in out
             assert "on builder" in out and "on cachehost" in out, "both workers should have built something"
             client.succeed("grep -q '^first ' /root/proj/result")
-            for worker, push in [(cachehost, "0ns"), (builder, "[1-9]")]:
-                usage = f"built .*usage: Some.*build: [1-9].*push: {push}.*output_size: Some[(][1-9].*cpu_(user|system): Some[(][1-9]"
-                worker.succeed(f"journalctl -u nix-relay-worker | grep -Eq '{usage}'")
+            steps = measured_steps()
+            assert len(steps) == 6, steps
+            for step in steps:
+                usage = step["usage"]
+                assert seconds(usage["build"]) > 0 and usage["output_size"] > 0, step
+                assert seconds(usage["cpu_user"]) + seconds(usage["cpu_system"]) > 0, step
+                assert (seconds(usage["push"]) > 0) == (step["worker"] == "builder"), step
 
         with subtest("outputs built by the builder are in the cache host's store"):
             top = client.succeed("readlink /root/proj/result").strip()
@@ -215,6 +235,29 @@
                 assert "building impure on builder" in out, out
                 ids.append(client.succeed("cat /root/proj/result"))
             assert ids[0] != ids[1]
+
+        with subtest("a build's use of the machine is sampled from its cgroup"):
+            client.succeed("cd /root/proj && rm -f result && nixr build .#busy 2>&1")
+            step = measured_steps()[-1]
+            print(step)
+            sampled = step["usage"]["sampled"]
+            assert 500 < sampled["peak_millicores"] < 1500
+            assert sampled["peak_memory"] > 64 * 1024 * 1024
+            assert sampled["read"] >= 128 * 1024 * 1024
+            assert sampled["written"] >= 128 * 1024 * 1024
+            assert seconds(sampled["cpu_wait"]) > 1
+            assert seconds(sampled["io_wait"]) > 0
+            assert sampled["memory_wait"] is not None
+
+        with subtest("what earlier builds used is still known after the relay restarts"):
+            cachehost.succeed("systemctl restart nix-relay-server")
+            wait_for_workers()
+            client.succeed("cd /root/proj && echo sixth > nonce && rm -f result && nixr build --background .#busy 2>&1")
+            step = measured_steps()[-1]
+            print(step)
+            assert step["key"] == "busy" and step["priority"] == "background"
+            assert 2 < seconds(step["time"]) < 9
+            assert 100 < step["millicores"] < 1500
 
         with subtest("a flake that fetches a git repository evaluates on the worker"):
             client.succeed(

@@ -45,6 +45,21 @@
     flaky = mk "flaky" [] (floating // random // awayOnly);
     flakyTop = mk "flaky-top" [flaky] awayOnly;
     impure = mk "impure" [] (builtins.removeAttrs floating ["__contentAddressed"] // random // awayOnly // {__impure = true;});
+    busy = mk "busy" [ca1] (awayOnly
+      // {
+        args = [
+          "-c"
+          ''
+            echo ${nonce} ${ca1} > $out
+            /coreutils/bin/dd if=/dev/zero of=data bs=64M count=2 conv=fsync
+            /coreutils/bin/dd if=data of=/dev/null bs=1M iflag=direct
+            read -r now _ < /proc/uptime
+            end=$((''${now%.*} + 3))
+            spin() { while read -r now _ < /proc/uptime && [ ''${now%.*} -lt $end ]; do :; done; }
+            spin & spin; wait
+          ''
+        ];
+      });
     rev = mk "rev" [] {args = ["-c" "echo ${self.dirtyRev or self.rev or "none"} > $out"];};
     fetched = mk "fetched" [
       "${builtins.fetchGit {
@@ -54,7 +69,7 @@
     ] {};
   in {
     packages.${system} = {
-      inherit top broken gated multi rev caTop awayTop dynamic flakyTop impure fetched;
+      inherit top broken busy gated multi rev caTop awayTop dynamic flakyTop impure fetched;
       default = top;
     };
   };

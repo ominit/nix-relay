@@ -5,6 +5,7 @@ mod nix;
 mod plan;
 mod realise;
 mod roots;
+mod sample;
 mod session;
 mod trust;
 

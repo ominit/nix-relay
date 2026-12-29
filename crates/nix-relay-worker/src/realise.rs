@@ -5,9 +5,8 @@ use std::{
 };
 
 use color_eyre::eyre::{Result, WrapErr};
-use nix_relay_protocol::{BuildResult, Job, Realised, StorePath, Usage, WorkerMessage};
-use serde::{Deserialize, Deserializer};
-use serde_json::value::RawValue;
+use nix_relay_protocol::{BuildResult, Job, Realised, Sampled, StorePath, Usage, WorkerMessage};
+use serde::Deserialize;
 
 use crate::{
     daemon,
@@ -15,29 +14,18 @@ use crate::{
     jobs::Context,
     nix,
     roots::Roots,
+    sample::Sampler,
 };
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Built {
     outputs: BTreeMap<String, StorePath>,
-    #[serde(default, deserialize_with = "seconds")]
-    start_time: Option<Duration>,
-    #[serde(default, deserialize_with = "seconds")]
-    stop_time: Option<Duration>,
-    #[serde(default, deserialize_with = "seconds")]
-    cpu_user: Option<Duration>,
-    #[serde(default, deserialize_with = "seconds")]
-    cpu_system: Option<Duration>,
-}
-
-fn seconds<'de, D: Deserializer<'de>>(input: D) -> Result<Option<Duration>, D::Error> {
-    let value = <&RawValue>::deserialize(input)?;
-    Ok(value
-        .get()
-        .parse()
-        .ok()
-        .and_then(|n| Duration::try_from_secs_f64(n).ok()))
+    start_time: Option<f64>,
+    cpu_user: Option<f64>,
+    cpu_system: Option<f64>,
+    #[serde(skip)]
+    sampled: Option<Sampled>,
 }
 
 impl Built {
@@ -48,7 +36,8 @@ impl Built {
     }
 
     fn usage(&self, fetch: Duration, build: Duration, push: Duration) -> Option<Box<Usage>> {
-        if self.start_time?.is_zero() || self.stop_time?.is_zero() {
+        let seconds = |time: f64| Duration::try_from_secs_f64(time).ok();
+        if seconds(self.start_time?)?.is_zero() {
             return None;
         }
         Some(Box::new(Usage {
@@ -56,9 +45,9 @@ impl Built {
             build,
             push,
             output_size: None,
-            cpu_user: self.cpu_user,
-            cpu_system: self.cpu_system,
-            sampled: None,
+            cpu_user: self.cpu_user.and_then(seconds),
+            cpu_system: self.cpu_system.and_then(seconds),
+            sampled: self.sampled,
         }))
     }
 
@@ -197,6 +186,8 @@ impl Context {
         let mut command = nix::command("nix");
         command.args([
             "build",
+            "--store",
+            "daemon",
             "--no-link",
             "--json",
             "--quiet",
@@ -212,6 +203,7 @@ impl Context {
         }
         command.arg(format!("{target}^*"));
         let name = drv.to_owned();
+        let sampler = Sampler::start(target);
         let stdout = nix::run(command, &self.out, move |line| {
             Some(WorkerMessage::BuildLog {
                 drv: name.clone(),
@@ -219,7 +211,11 @@ impl Context {
             })
         })
         .await?;
-        Built::parse(&stdout)
+        let sampled = sampler.finish().await;
+        Ok(Built {
+            sampled,
+            ..Built::parse(&stdout)?
+        })
     }
 
     fn extra_cache(&self) -> &[String] {

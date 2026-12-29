@@ -89,6 +89,8 @@
             experimental-features = lib.optional config.nix.settings.use-cgroups "cgroups";
           };
 
+          systemd.services.nix-daemon.serviceConfig.Delegate = lib.mkIf config.nix.settings.use-cgroups "memory io";
+
           systemd.services.nix-relay-worker = {
             description = "nix-relay worker";
             wantedBy = ["multi-user.target"];
