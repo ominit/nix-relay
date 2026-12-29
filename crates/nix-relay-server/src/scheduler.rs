@@ -1,4 +1,7 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::{
+    cmp::Reverse,
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
+};
 
 use nix_relay_protocol::{
     BuildId, BuildRequest, BuildResult, ClientEvent, DrvPath, EvalResult, Job, Outcome, Plan,
@@ -48,6 +51,7 @@ struct Node {
     known: HashMap<DrvPath, BTreeMap<String, StorePath>>,
     pending: Pending,
     dependents: HashSet<DrvPath>,
+    steps_after: usize,
     builds: BTreeSet<BuildId>,
     outputs: BTreeMap<String, StorePath>,
     resolved: Inputs,
@@ -72,6 +76,7 @@ impl Node {
             known,
             pending,
             dependents: HashSet::new(),
+            steps_after: 0,
             builds: BTreeSet::from([build]),
             outputs: BTreeMap::new(),
             resolved: Inputs::default(),
@@ -638,8 +643,14 @@ impl Scheduler {
     }
 
     fn dispatch_jobs(&mut self, actions: &mut Vec<Action>) {
+        if !self.has_free_slot() {
+            return;
+        }
+        self.ready.make_contiguous().sort_by_cached_key(|drv| {
+            Reverse(self.nodes.get(drv).map_or(0, |node| node.steps_after))
+        });
         let mut deferred = VecDeque::new();
-        while self.workers.values().any(|w| w.free_slots() > 0)
+        while self.has_free_slot()
             && let Some(drv) = self.ready.pop_front()
         {
             let Some(node) = self.nodes.get(&drv) else {
@@ -685,6 +696,10 @@ impl Scheduler {
         }
         deferred.append(&mut self.ready);
         self.ready = deferred;
+    }
+
+    fn has_free_slot(&self) -> bool {
+        self.workers.values().any(|w| w.free_slots() > 0)
     }
 
     fn pick_worker(&self, node: &Node) -> Option<WorkerId> {

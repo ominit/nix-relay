@@ -119,6 +119,26 @@ impl Scheduler {
                 self.ready.push_back(drv.to_owned());
             }
         }
+        self.count_steps_after(drv);
+    }
+
+    fn count_steps_after(&mut self, drv: &str) {
+        let mut queue = vec![drv.to_owned()];
+        while let Some(drv) = queue.pop() {
+            let Some(node) = self.nodes.get(&drv) else {
+                continue;
+            };
+            let steps = node.steps_after + 1;
+            let inputs: Vec<DrvPath> = node.pending.keys().cloned().collect();
+            for input in inputs {
+                if let Some(node) = self.nodes.get_mut(&input)
+                    && node.steps_after < steps
+                {
+                    node.steps_after = steps;
+                    queue.push(input);
+                }
+            }
+        }
     }
 
     fn expand(&mut self, build: BuildId, drv: &str, outputs: &BTreeSet<String>, waiting: &str) {

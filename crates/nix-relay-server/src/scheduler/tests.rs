@@ -683,8 +683,8 @@ fn a_build_joining_late_protects_what_the_shared_nodes_already_use() {
         floating("maker", &[]),
     ];
     s.evaluated(w, 1, plan_of("top", None, derivations));
-    s.built(1, &path("dep"), built_at("/nix/store/dep"));
     s.built(1, &path("maker"), built_at(&path("made")));
+    s.built(1, &path("dep"), built_at("/nix/store/dep"));
     let made = plan_of("made", Some("/nix/store/made"), Vec::new());
     let actions = s.planned(1, 1, path("made"), made);
     assert_eq!(jobs(&actions), vec![(1, path("top"))]);
@@ -730,4 +730,57 @@ fn a_cancelled_job_cannot_answer_for_the_one_that_replaced_it() {
         finished(&actions, 2),
         Some(Outcome::Succeeded { .. })
     ));
+}
+
+#[test]
+fn the_longest_chain_goes_first_when_slots_run_out() {
+    let mut s = Scheduler::new(CACHE.to_owned(), "cache".to_owned());
+    s.add_worker(1, info("cache", 1));
+    let w = evaluating(&mut s, 1);
+    let actions = s.evaluated(
+        w,
+        1,
+        planned(vec![
+            drv("a", &[]),
+            drv("b", &[]),
+            drv("c", &["b"]),
+            drv("d", &[]),
+            drv("e", &["d"]),
+            drv("f", &["e"]),
+            drv("top", &["a", "c", "f"]),
+        ]),
+    );
+    let mut order = Vec::new();
+    let mut next = jobs(&actions);
+    while let Some((_, building)) = next.pop() {
+        next = jobs(&s.built(1, &building, succeeded("x")));
+        order.push(building);
+    }
+    assert_eq!(order, ["d", "b", "e", "a", "c", "f", "top"].map(path));
+}
+
+#[test]
+fn a_chain_planned_during_the_build_goes_ahead_of_shorter_ones() {
+    let mut s = Scheduler::new(CACHE.to_owned(), "cache".to_owned());
+    s.add_worker(1, info("cache", 1));
+    let w = evaluating(&mut s, 1);
+    let derivations = vec![
+        dynamic("top", "maker"),
+        floating("maker", &[]),
+        drv("x", &[]),
+        drv("y", &[]),
+    ];
+    let actions = s.evaluated(w, 1, plan_of("top", None, derivations));
+    assert_eq!(jobs(&actions), vec![(1, path("maker"))]);
+    let actions = s.built(1, &path("maker"), built_at(&path("made")));
+    assert_eq!(jobs(&actions), vec![(1, path("x"))]);
+
+    let made = plan_of(
+        "made",
+        None,
+        vec![floating("made", &["unit"]), floating("unit", &[])],
+    );
+    s.planned(1, 1, path("made"), made);
+    let actions = s.built(1, &path("x"), succeeded("x"));
+    assert_eq!(jobs(&actions), vec![(1, path("unit"))]);
 }
