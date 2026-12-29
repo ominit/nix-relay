@@ -6,7 +6,7 @@ use std::{
 use color_eyre::eyre::{Result, WrapErr, bail};
 use futures_util::{Sink, SinkExt, Stream, StreamExt};
 use nix_relay_protocol::{
-    BuildRequest, ClientEvent, ClientMessage, MAX_MESSAGE, Outcome, VERSION, machine_id,
+    BuildRequest, ClientEvent, ClientMessage, MAX_MESSAGE, Outcome, Priority, VERSION, machine_id,
     store_path_name,
 };
 use tokio::{io::AsyncReadExt, process::Command};
@@ -17,7 +17,7 @@ use tokio_tungstenite::{
 
 const CHUNK: usize = 256 * 1024;
 
-pub async fn remote(relay: &str, request: BuildRequest) -> Result<Outcome> {
+pub async fn remote(relay: &str, priority: Priority, request: BuildRequest) -> Result<Outcome> {
     let mut url = relay.trim_end_matches('/').to_owned();
     url.push_str("/client");
     let config = WebSocketConfig::default()
@@ -32,6 +32,7 @@ pub async fn remote(relay: &str, request: BuildRequest) -> Result<Outcome> {
         &ClientMessage::Submit {
             version: VERSION,
             machine: machine_id().wrap_err("reading /etc/machine-id")?,
+            priority,
             request,
         },
     )

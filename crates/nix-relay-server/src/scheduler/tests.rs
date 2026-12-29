@@ -12,6 +12,7 @@ fn info(name: &str, jobs: usize) -> WorkerInfo {
         features: vec!["big-parallel".to_owned()],
         jobs,
         cores: jobs,
+        memory: 1 << 30,
     }
 }
 

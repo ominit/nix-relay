@@ -6,7 +6,7 @@ use std::{path::PathBuf, process::ExitCode};
 
 use clap::{Parser, Subcommand};
 use color_eyre::eyre::Result;
-use nix_relay_protocol::Outcome;
+use nix_relay_protocol::{Outcome, Priority};
 
 use crate::config::Config;
 
@@ -28,6 +28,8 @@ enum Command {
     Build {
         #[arg(default_value = ".")]
         installable: String,
+        #[arg(long, help = "Let builds without this flag go first")]
+        background: bool,
     },
 }
 
@@ -36,10 +38,18 @@ async fn main() -> Result<ExitCode> {
     color_eyre::install()?;
     let cli = Cli::parse();
     match cli.command {
-        Command::Build { installable } => {
+        Command::Build {
+            installable,
+            background,
+        } => {
             let config = Config::load(cli.config.as_deref())?;
             let request = flake::request(&installable).await?;
-            match build::remote(&config.relay, request).await? {
+            let priority = if background {
+                Priority::Background
+            } else {
+                Priority::OnDemand
+            };
+            match build::remote(&config.relay, priority, request).await? {
                 Outcome::Succeeded { .. } => Ok(ExitCode::SUCCESS),
                 Outcome::Failed { error } => {
                     eprintln!("error: {error}");

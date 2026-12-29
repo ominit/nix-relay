@@ -195,6 +195,7 @@ impl Relay {
             ClientMessage::Submit {
                 version,
                 machine,
+                priority,
                 request,
             } => {
                 if version != VERSION {
@@ -208,7 +209,7 @@ impl Relay {
                         },
                     )];
                 }
-                tracing::info!(build, ?request, "build submitted");
+                tracing::info!(build, ?priority, ?request, "build submitted");
                 if let Some(client) = self.clients.get_mut(&build) {
                     client.machine = Some(machine);
                 }

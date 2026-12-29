@@ -33,12 +33,20 @@ pub enum BuildRequest {
     },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Priority {
+    Background,
+    OnDemand,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ClientMessage {
     Submit {
         version: u32,
         machine: String,
+        priority: Priority,
         request: BuildRequest,
     },
     UploadDone,
@@ -123,6 +131,7 @@ pub struct WorkerInfo {
     pub features: Vec<String>,
     pub jobs: usize,
     pub cores: usize,
+    pub memory: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -270,7 +279,7 @@ pub enum EvalResult {
 pub enum BuildResult {
     Succeeded {
         outputs: BTreeMap<String, StorePath>,
-        usage: Option<Usage>,
+        usage: Option<Box<Usage>>,
     },
     Failed {
         error: String,
@@ -279,8 +288,24 @@ pub enum BuildResult {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Usage {
-    pub time: Duration,
-    pub cpu: Option<Duration>,
+    pub fetch: Duration,
+    pub build: Duration,
+    pub push: Duration,
+    pub output_size: Option<u64>,
+    pub cpu_user: Option<Duration>,
+    pub cpu_system: Option<Duration>,
+    pub sampled: Option<Sampled>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Sampled {
+    pub peak_millicores: u64,
+    pub peak_memory: Option<u64>,
+    pub read: Option<u64>,
+    pub written: Option<u64>,
+    pub cpu_wait: Option<Duration>,
+    pub memory_wait: Option<Duration>,
+    pub io_wait: Option<Duration>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
