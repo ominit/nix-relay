@@ -13,7 +13,6 @@
       nix.settings = {
         experimental-features = ["nix-command" "flakes" "ca-derivations" "dynamic-derivations" "impure-derivations"];
         flake-registry = "";
-        substituters = lib.mkForce [];
         trusted-public-keys = lib.mkForce [cachePublicKey];
       };
       networking.firewall.enable = false;
@@ -35,9 +34,9 @@
       rev = "cdaea047fcab9e534ffff5011e32872ec500665d";
       narHash = "sha256-2rvXFYkA23euPm2t5DRYd3QPDFRqZ29gRciOCJCUpuU=";
     };
-    worker = {
+    worker = {lib, ...}: {
       imports = [common];
-      nix.settings.substituters = ["http://cachehost:5000"];
+      nix.settings.substituters = lib.mkForce ["http://cachehost:5000"];
       nix.package = (import nixpkgsWithBuildTimings {inherit (pkgs.stdenv.hostPlatform) system;}).nixVersions.git;
       system.tools.nixos-rebuild.enable = false;
       services.nix-relay.worker.enable = true;
@@ -66,8 +65,9 @@
           };
         };
 
-        client = {
+        client = {lib, ...}: {
           imports = [common];
+          nix.settings.substituters = lib.mkForce [];
           services.nix-relay.nixr.enable = true;
           environment.systemPackages = [pkgs.git];
         };
@@ -215,6 +215,18 @@
             print(out)
             assert "building" not in out
 
+        with subtest("a content-addressed output is fetched when only its input's derivation changed"):
+            outputs = []
+            for nonce in ["steady1", "steady2"]:
+                client.succeed(f"cd /root/proj && echo {nonce} > nonce && rm -f result* && nixr build .#cutoffTop 2>&1")
+                outputs.append(client.succeed("cat /root/proj/result").split())
+                builder.wait_until_succeeds(f"nix-store --gc && ! test -e {outputs[-1][1]}")
+            print(outputs)
+            assert [output[0] for output in outputs] == ["steady1", "steady2"]
+            assert outputs[0][1] == outputs[1][1]
+            steps = [step for step in measured_steps() if step["key"] == "cutoff"]
+            assert [step["usage"] is None for step in steps] == [False, True], steps
+
         with subtest("an output that differs on every build can be rebuilt after it is collected"):
             client.succeed("cd /root/proj && rm -f result* && nixr build .#flakyTop")
             first = client.succeed("readlink /root/proj/result").strip()
@@ -250,14 +262,16 @@
             assert sampled["memory_wait"] is not None
 
         with subtest("what earlier builds used is still known after the relay restarts"):
+            usage = measured_steps()[-1]["usage"]
             cachehost.succeed("systemctl restart nix-relay-server")
             wait_for_workers()
             client.succeed("cd /root/proj && echo sixth > nonce && rm -f result && nixr build --background .#busy 2>&1")
             step = measured_steps()[-1]
             print(step)
             assert step["key"] == "busy" and step["priority"] == "background"
-            assert 2 < seconds(step["time"]) < 9
-            assert 100 < step["millicores"] < 1500
+            cpu = seconds(usage["cpu_user"]) + seconds(usage["cpu_system"])
+            assert abs(step["millicores"] - 1000 * cpu / seconds(usage["build"])) <= 1
+            assert seconds(step["time"]) > seconds(usage["fetch"]) + seconds(usage["push"])
 
         with subtest("a flake that fetches a git repository evaluates on the worker"):
             client.succeed(

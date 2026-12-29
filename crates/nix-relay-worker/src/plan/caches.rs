@@ -120,15 +120,16 @@ impl Caches {
         None
     }
 
-    pub async fn lost_an_output(&self, drv: &str, outputs: &[String]) -> bool {
+    pub async fn has_outputs(&self, drv: &str, outputs: &[String]) -> bool {
         for output in outputs {
-            if let Some(path) = self.realisation(drv, output).await
-                && !self.available(&path).await
-            {
-                return true;
+            let Some(path) = self.realisation(drv, output).await else {
+                return false;
+            };
+            if !self.available(&path).await {
+                return false;
             }
         }
-        false
+        true
     }
 
     pub async fn fetch(&self, path: &str) -> bool {

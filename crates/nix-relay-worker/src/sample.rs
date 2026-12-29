@@ -21,8 +21,9 @@ pub struct Sampler {
 impl Sampler {
     pub fn start(target_drv: &str) -> Self {
         let (stop, stopped) = channel();
-        let mut watch = Watch::new(CGROUPS.as_ref(), target_drv);
+        let watch = Watch::new(CGROUPS.as_ref(), target_drv);
         let task = tokio::task::spawn_blocking(move || {
+            let mut watch = watch?;
             while stopped.recv_timeout(INTERVAL) == Err(RecvTimeoutError::Timeout)
                 && watch.sample(Instant::now).is_continue()
             {}
@@ -47,17 +48,21 @@ struct Watch {
 }
 
 impl Watch {
-    fn new(cgroups: &Path, target_drv: &str) -> Self {
+    fn new(cgroups: &Path, target_drv: &str) -> Option<Self> {
         let name = target_drv.rsplit('/').next().unwrap_or(target_drv);
         let hash = name.split('-').next().unwrap_or(name);
-        Self {
+        let prefix = format!("nix-build@{hash}-");
+        if Cgroup::find(cgroups, &prefix).is_some() {
+            return None;
+        }
+        Some(Self {
             cgroups: cgroups.to_owned(),
-            prefix: format!("nix-build@{hash}-"),
+            prefix,
             cgroup: None,
             last: Instant::now(),
             last_usage: 0,
             sampled: None,
-        }
+        })
     }
 
     fn sample(&mut self, now: impl Fn() -> Instant) -> ControlFlow<()> {

@@ -18,7 +18,7 @@ impl Fake {
         let dir = tempfile::tempdir().unwrap();
         let users = dir.path().join("users");
         fs::create_dir(&users).unwrap();
-        let watch = Watch::new(&users, DRV);
+        let watch = Watch::new(&users, DRV).unwrap();
         Self { dir, watch }
     }
 
@@ -126,6 +126,15 @@ fn keeps_looking_until_the_build_starts() {
     fs::write(cgroup.join("cpu.stat"), "usage_usec 50000\n").unwrap();
     assert!(fake.sample().is_continue());
     assert_eq!(fake.watch.sampled.unwrap().peak_millicores, 1000);
+}
+
+#[test]
+fn ignores_a_build_that_someone_else_already_started() {
+    let fake = Fake::new();
+    let cgroup = fake.build(30001, HASH, &[("cpu.stat", "usage_usec 100000\n")]);
+    assert!(Watch::new(&fake.watch.cgroups, DRV).is_none());
+    fs::remove_dir_all(cgroup).unwrap();
+    assert!(Watch::new(&fake.watch.cgroups, DRV).is_some());
 }
 
 #[test]

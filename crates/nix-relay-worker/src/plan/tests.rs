@@ -541,7 +541,7 @@ async fn a_made_derivation_found_on_another_machine_is_planned() {
 }
 
 #[tokio::test]
-async fn an_output_is_lost_when_a_cache_only_has_its_trace() {
+async fn a_cache_has_an_output_when_it_has_the_trace_and_the_path() {
     let dir = tempfile::tempdir().unwrap();
     let drv = store_path("floating.drv");
     let trace = format!(
@@ -553,13 +553,13 @@ async fn an_output_is_lost_when_a_cache_only_has_its_trace() {
         HashMap::from([(trace.clone(), format!(r#"{{"outPath":"{name}"}}"#))])
     };
     let outputs = ["out".to_owned()];
-    for (held, traces, lost) in [
-        (vec![], entry(&out("old")), true),
-        (vec![out("old")], entry(&out("old")), false),
-        (vec![], HashMap::new(), false),
+    for (held, traces, has) in [
+        (vec![], entry(&out("old")), false),
+        (vec![out("old")], entry(&out("old")), true),
+        (vec![out("old")], HashMap::new(), false),
     ] {
         let url = cache_with_traces(&held, traces).await;
         let caches = planner(dir.path(), &[url]).caches;
-        assert_eq!(caches.lost_an_output(&drv, &outputs).await, lost);
+        assert_eq!(caches.has_outputs(&drv, &outputs).await, has);
     }
 }

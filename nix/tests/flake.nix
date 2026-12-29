@@ -44,6 +44,13 @@
     awayOnly = {requiredSystemFeatures = ["gc-gate"];};
     flaky = mk "flaky" [] (floating // random // awayOnly);
     flakyTop = mk "flaky-top" [flaky] awayOnly;
+    steady = mk "steady" [] (floating
+      // {
+        inherit nonce;
+        args = ["-c" "echo steady > $out"];
+      });
+    cutoff = mk "cutoff" [] (floating // random // awayOnly // {input = steady;});
+    cutoffTop = mk "cutoff-top" [cutoff] awayOnly;
     impure = mk "impure" [] (builtins.removeAttrs floating ["__contentAddressed"] // random // awayOnly // {__impure = true;});
     busy = mk "busy" [ca1] (awayOnly
       // {
@@ -69,7 +76,7 @@
     ] {};
   in {
     packages.${system} = {
-      inherit top broken busy gated multi rev caTop awayTop dynamic flakyTop impure fetched;
+      inherit top broken busy gated multi rev caTop awayTop dynamic flakyTop cutoffTop impure fetched;
       default = top;
     };
   };

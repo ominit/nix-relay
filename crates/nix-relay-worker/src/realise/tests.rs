@@ -3,11 +3,12 @@ use super::*;
 const FETCH: Duration = Duration::from_millis(110);
 const BUILD: Duration = Duration::from_millis(720);
 const PUSH: Duration = Duration::from_millis(230);
+const SIZE: Option<u64> = Some(4096);
 
 fn usage(times: &str) -> Option<Box<Usage>> {
     let json = format!(r#"[{{"drvPath":"a.drv","outputs":{{"out":"a"}}{times}}}]"#);
     let built = Built::parse(json.as_bytes()).unwrap();
-    built.usage(FETCH, BUILD, PUSH)
+    built.usage(FETCH, BUILD, PUSH, SIZE)
 }
 
 #[test]
@@ -19,7 +20,7 @@ fn a_build_reports_its_cpu_and_phase_times() {
             fetch: FETCH,
             build: BUILD,
             push: PUSH,
-            output_size: None,
+            output_size: SIZE,
             cpu_user: Some(Duration::from_millis(1250)),
             cpu_system: Some(Duration::from_micros(1)),
             sampled: None,

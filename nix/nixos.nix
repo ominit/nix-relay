@@ -84,12 +84,10 @@
         })
 
         (lib.mkIf cfg.worker.enable {
-          nix.settings = {
-            use-cgroups = lib.mkDefault true;
-            experimental-features = lib.optional config.nix.settings.use-cgroups "cgroups";
-          };
+          nix.settings.use-cgroups = lib.mkDefault true;
+          nix.extraOptions = lib.mkIf config.nix.settings.use-cgroups "extra-experimental-features = cgroups";
 
-          systemd.services.nix-daemon.serviceConfig.Delegate = lib.mkIf config.nix.settings.use-cgroups "memory io";
+          systemd.services.nix-daemon.serviceConfig.Delegate = lib.mkIf config.nix.settings.use-cgroups (lib.mkDefault "memory io");
 
           systemd.services.nix-relay-worker = {
             description = "nix-relay worker";
@@ -98,7 +96,6 @@
             after = ["network-online.target"];
             path = [config.nix.package pkgs.gitMinimal];
             serviceConfig = {
-              Delegate = lib.mkIf config.nix.settings.use-cgroups (lib.mkDefault "");
               ExecStart = utils.escapeSystemdExecArgs [
                 (lib.getExe' cfg.worker.package "nix-relay-worker")
                 "--relay"

@@ -7,6 +7,7 @@ use std::{
 use color_eyre::eyre::{Result, WrapErr};
 use nix_relay_protocol::{BuildResult, Job, Realised, Sampled, StorePath, Usage, WorkerMessage};
 use serde::Deserialize;
+use tokio::process::Command;
 
 use crate::{
     daemon,
@@ -35,7 +36,13 @@ impl Built {
         Ok(built)
     }
 
-    fn usage(&self, fetch: Duration, build: Duration, push: Duration) -> Option<Box<Usage>> {
+    fn usage(
+        &self,
+        fetch: Duration,
+        build: Duration,
+        push: Duration,
+        output_size: Option<u64>,
+    ) -> Option<Box<Usage>> {
         let seconds = |time: f64| Duration::try_from_secs_f64(time).ok();
         if seconds(self.start_time?)?.is_zero() {
             return None;
@@ -44,7 +51,7 @@ impl Built {
             fetch,
             build,
             push,
-            output_size: None,
+            output_size,
             cpu_user: self.cpu_user.and_then(seconds),
             cpu_system: self.cpu_system.and_then(seconds),
             sampled: self.sampled,
@@ -68,7 +75,7 @@ impl Built {
 
 struct Target {
     resolved: Resolved,
-    lost: bool,
+    floating: Vec<String>,
 }
 
 impl Context {
@@ -124,7 +131,9 @@ impl Context {
             built.outputs = job.outputs.clone();
         }
 
+        let output_size;
         let push = if self.cache_host {
+            output_size = built.output_size().await;
             Duration::ZERO
         } else {
             let push_started = Instant::now();
@@ -141,15 +150,15 @@ impl Context {
                 _ => Vec::new(),
             };
             let paths: Vec<StorePath> = built.outputs.values().cloned().collect();
-            self.push(&paths, realised)
-                .await
-                .wrap_err("pushing outputs to the cache host")?;
-            push_started.elapsed()
+            let push = async {
+                let pushed = self.push(&paths, realised).await;
+                pushed.map(|()| push_started.elapsed())
+            };
+            let (push, size) = tokio::join!(push, built.output_size());
+            output_size = size;
+            push.wrap_err("pushing outputs to the cache host")?
         };
-        let mut usage = built.usage(fetch, build, push);
-        if let Some(usage) = &mut usage {
-            usage.output_size = built.output_size().await;
-        }
+        let usage = built.usage(fetch, build, push, output_size);
         Ok(BuildResult::Succeeded {
             usage,
             outputs: built.outputs,
@@ -170,45 +179,28 @@ impl Context {
         daemon::add_derivation(&resolved)
             .await
             .wrap_err_with(|| format!("adding the resolved form of {drv}"))?;
-        let unknown: Vec<String> = derivation
+        let floating: Vec<String> = derivation
             .outputs
             .into_keys()
             .filter(|output| !resolved.outputs.contains_key(output))
             .collect();
-        daemon::forget_collected(&resolved.path, &unknown).await?;
-        let lost = !resolved.impure
-            && self
-                .planner
-                .caches
-                .lost_an_output(&resolved.path, &unknown)
-                .await;
-        Ok(Some(Target { resolved, lost }))
+        daemon::forget_collected(&resolved.path, &floating).await?;
+        Ok(Some(Target { resolved, floating }))
     }
 
     async fn run_build(&self, drv: &str, resolved: Option<&Target>) -> Result<Built> {
         let target = resolved.map_or(drv, |target| &target.resolved.path);
-        let mut command = nix::command("nix");
-        command.args([
-            "build",
-            "--store",
-            "daemon",
-            "--no-link",
-            "--json",
-            "--quiet",
-            "--print-build-logs",
-            "--max-jobs",
-            "1",
-            "--builders",
-            "",
-        ]);
-        nix::use_caches(&mut command, self.extra_cache());
-        if target != drv {
+        let mut command = self.nix_build(target, "1");
+        command.arg("--print-build-logs");
+        if let Some(Target { resolved, floating }) = resolved {
             command.arg("--fallback");
+            if !resolved.impure && !floating.is_empty() {
+                if let Some(built) = self.substitute_floating(target, floating).await? {
+                    return Ok(built);
+                }
+                command.args(["--option", "substitute", "false"]);
+            }
         }
-        if resolved.is_some_and(|target| target.lost) {
-            command.args(["--option", "substitute", "false"]);
-        }
-        command.arg(format!("{target}^*"));
         let name = drv.to_owned();
         let sampler = Sampler::start(target);
         let stdout = nix::run(command, &self.out, move |line| {
@@ -223,6 +215,39 @@ impl Context {
             sampled,
             ..Built::parse(&stdout)?
         })
+    }
+
+    async fn substitute_floating(&self, drv: &str, outputs: &[String]) -> Result<Option<Built>> {
+        if !self.planner.caches.has_outputs(drv, outputs).await {
+            return Ok(None);
+        }
+        match nix::output(self.nix_build(drv, "0")).await {
+            Ok(stdout) => Built::parse(stdout.as_bytes()).map(Some),
+            Err(error) => {
+                tracing::warn!(%drv, "building it, because fetching its outputs failed: {error:#}");
+                daemon::forget_collected(drv, outputs).await?;
+                Ok(None)
+            }
+        }
+    }
+
+    fn nix_build(&self, drv: &str, jobs: &str) -> Command {
+        let mut command = nix::command("nix");
+        command.args([
+            "build",
+            &format!("{drv}^*"),
+            "--store",
+            "daemon",
+            "--no-link",
+            "--json",
+            "--quiet",
+            "--max-jobs",
+            jobs,
+            "--builders",
+            "",
+        ]);
+        nix::use_caches(&mut command, self.extra_cache());
+        command
     }
 
     fn extra_cache(&self) -> &[String] {
