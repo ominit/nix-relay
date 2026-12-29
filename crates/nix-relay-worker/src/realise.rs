@@ -66,6 +66,11 @@ impl Built {
     }
 }
 
+struct Target {
+    resolved: Resolved,
+    lost: bool,
+}
+
 impl Context {
     pub async fn build(&self, job: Job) -> BuildResult {
         let key = Roots::job_key(&job.drv);
@@ -110,12 +115,9 @@ impl Context {
             Some(realised) => self.resolve(key, &job.drv, realised).await?,
             None => None,
         };
-        let target = resolved
-            .as_ref()
-            .map_or(&job.drv, |resolved| &resolved.path);
         let build_started = Instant::now();
         let fetch = build_started.duration_since(started);
-        let mut built = self.run_build(&job.drv, target).await?;
+        let mut built = self.run_build(&job.drv, resolved.as_ref()).await?;
         let build = build_started.elapsed();
         self.roots.protect(key, built.outputs.values());
         if job.resolve.is_none() {
@@ -127,7 +129,7 @@ impl Context {
         } else {
             let push_started = Instant::now();
             let realised = match resolved {
-                Some(resolved) if !resolved.impure => built
+                Some(Target { resolved, .. }) if !resolved.impure => built
                     .outputs
                     .iter()
                     .map(|(output, path)| Realised {
@@ -154,12 +156,7 @@ impl Context {
         })
     }
 
-    async fn resolve(
-        &self,
-        key: &str,
-        drv: &str,
-        realised: &[Realised],
-    ) -> Result<Option<Resolved>> {
+    async fn resolve(&self, key: &str, drv: &str, realised: &[Realised]) -> Result<Option<Target>> {
         let derivation = Derivation::read(Path::new(drv)).await?;
         let resolved = derivation.resolve(drv, realised)?;
         let references: Vec<&str> = resolved.references.iter().map(String::as_str).collect();
@@ -179,10 +176,17 @@ impl Context {
             .filter(|output| !resolved.outputs.contains_key(output))
             .collect();
         daemon::forget_collected(&resolved.path, &unknown).await?;
-        Ok(Some(resolved))
+        let lost = !resolved.impure
+            && self
+                .planner
+                .caches
+                .lost_an_output(&resolved.path, &unknown)
+                .await;
+        Ok(Some(Target { resolved, lost }))
     }
 
-    async fn run_build(&self, drv: &str, target: &str) -> Result<Built> {
+    async fn run_build(&self, drv: &str, resolved: Option<&Target>) -> Result<Built> {
+        let target = resolved.map_or(drv, |target| &target.resolved.path);
         let mut command = nix::command("nix");
         command.args([
             "build",
@@ -200,6 +204,9 @@ impl Context {
         nix::use_caches(&mut command, self.extra_cache());
         if target != drv {
             command.arg("--fallback");
+        }
+        if resolved.is_some_and(|target| target.lost) {
+            command.args(["--option", "substitute", "false"]);
         }
         command.arg(format!("{target}^*"));
         let name = drv.to_owned();

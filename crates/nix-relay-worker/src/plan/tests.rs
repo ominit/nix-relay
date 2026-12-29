@@ -539,3 +539,27 @@ async fn a_made_derivation_found_on_another_machine_is_planned() {
     let drvs: BTreeSet<&String> = plan.derivations.iter().map(|d| &d.drv).collect();
     assert_eq!(drvs, BTreeSet::from([&made, &top]));
 }
+
+#[tokio::test]
+async fn an_output_is_lost_when_a_cache_only_has_its_trace() {
+    let dir = tempfile::tempdir().unwrap();
+    let drv = store_path("floating.drv");
+    let trace = format!(
+        "build-trace-v2/{}/out.doi",
+        drv.trim_start_matches("/nix/store/")
+    );
+    let entry = |path: &str| {
+        let name = path.trim_start_matches("/nix/store/");
+        HashMap::from([(trace.clone(), format!(r#"{{"outPath":"{name}"}}"#))])
+    };
+    let outputs = ["out".to_owned()];
+    for (held, traces, lost) in [
+        (vec![], entry(&out("old")), true),
+        (vec![out("old")], entry(&out("old")), false),
+        (vec![], HashMap::new(), false),
+    ] {
+        let url = cache_with_traces(&held, traces).await;
+        let caches = planner(dir.path(), &[url]).caches;
+        assert_eq!(caches.lost_an_output(&drv, &outputs).await, lost);
+    }
+}

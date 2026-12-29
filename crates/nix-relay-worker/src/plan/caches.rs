@@ -120,6 +120,17 @@ impl Caches {
         None
     }
 
+    pub async fn lost_an_output(&self, drv: &str, outputs: &[String]) -> bool {
+        for output in outputs {
+            if let Some(path) = self.realisation(drv, output).await
+                && !self.available(&path).await
+            {
+                return true;
+            }
+        }
+        false
+    }
+
     pub async fn fetch(&self, path: &str) -> bool {
         let Ok(file) = self.file(path) else {
             return false;

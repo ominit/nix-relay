@@ -28,7 +28,7 @@ impl Locator for NoLocator {
 }
 
 pub struct Planner {
-    caches: Arc<Caches>,
+    pub caches: Arc<Caches>,
 }
 
 struct Check {
