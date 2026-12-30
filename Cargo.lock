@@ -1166,6 +1166,8 @@ dependencies = [
  "nix-relay-store",
  "serde_json",
  "tempfile",
+ "toml",
+ "toml_parser",
 ]
 
 [[package]]

@@ -96,7 +96,7 @@ fn infix(token: &Token<'_>) -> Option<(u8, Assoc, Infix)> {
         Token::Char(b'*') => (9, Assoc::Left, Infix::Mul),
         Token::Char(b'/') => (9, Assoc::Left, Infix::Div),
         Token::Concat => (10, Assoc::Right, binary(BinaryOp::ConcatLists)),
-        Token::Char(b'?') => (11, Assoc::None, Infix::HasAttr),
+        Token::Char(b'?') => (11, Assoc::Left, Infix::HasAttr),
         _ => return None,
     })
 }

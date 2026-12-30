@@ -53,12 +53,11 @@ fn throw<'a>(args: &Args<'_, 'a>) -> Result<Value<'a>> {
 }
 
 fn add_error_context<'a>(args: &Args<'_, 'a>) -> Result<Value<'a>> {
-    args.value(1).or_else(|error| {
-        let context = message(
-            args,
-            "while evaluating the error message passed to builtins.addErrorContext",
-        )?;
-        Err(error.traced(args.pos, context))
+    let doing = "while evaluating the error message passed to builtins.addErrorContext";
+    args.value(1).map_err(|error| {
+        let context = message(args, doing)
+            .unwrap_or_else(|secondary| format!("{doing}, another error occurred: {secondary}"));
+        error.traced(args.pos, context)
     })
 }
 

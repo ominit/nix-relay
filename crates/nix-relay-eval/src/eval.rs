@@ -210,6 +210,10 @@ impl<'a> Eval<'a> {
         if let Some(slot) = self.immediate(expr, env) {
             return slot;
         }
+        self.thunk(expr, env)
+    }
+
+    fn thunk(&self, expr: &'a Expr<'a>, env: &'a Env<'a>) -> Slot<'a> {
         Slot::Lazy(self.arena.alloc(Thunk::new(State::Expr(expr, env))))
     }
 
@@ -446,7 +450,12 @@ impl<'a> Eval<'a> {
                 Scope::Outer => outer,
                 Scope::From => from,
             };
-            env.set(index, self.delay(&def.value, scope));
+            let value = if attrs.overrides && def.scope == Scope::Own {
+                self.thunk(&def.value, scope)
+            } else {
+                self.delay(&def.value, scope)
+            };
+            env.set(index, value);
         }
         env
     }
@@ -665,7 +674,7 @@ impl<'a> Eval<'a> {
     }
 }
 
-struct Depth<'e>(&'e Cell<usize>);
+pub(crate) struct Depth<'e>(&'e Cell<usize>);
 
 impl Drop for Depth<'_> {
     fn drop(&mut self) {

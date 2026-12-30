@@ -21,7 +21,7 @@ struct Printer<'e, 'a> {
 impl<'a> Eval<'a> {
     pub fn show(&self, value: Value<'a>) -> String {
         let mut printer = Printer::new(self, false, true);
-        match printer.value(value, 0) {
+        match printer.value(value, 0, None) {
             Ok(()) => printer.out,
             Err(error) => format!("«error: {error}»"),
         }
@@ -29,7 +29,7 @@ impl<'a> Eval<'a> {
 
     pub fn print(&self, value: Value<'a>, strict: bool) -> Result<String> {
         let mut printer = Printer::new(self, strict, false);
-        printer.value(value, 0)?;
+        printer.value(value, 0, None)?;
         Ok(printer.out)
     }
 }
@@ -46,9 +46,13 @@ impl<'e, 'a> Printer<'e, 'a> {
     }
 
     fn slot(&mut self, slot: Slot<'a>, depth: usize) -> Result<()> {
+        let identity = match slot {
+            Slot::Lazy(thunk) => Some(std::ptr::from_ref(thunk).cast()),
+            Slot::Ready(_) => None,
+        };
         if self.force {
             let value = self.eval.force(slot)?;
-            return self.value(value, depth);
+            return self.value(value, depth, identity);
         }
         let value = match slot {
             Slot::Ready(value) => value,
@@ -65,7 +69,7 @@ impl<'e, 'a> Printer<'e, 'a> {
                 }
             },
         };
-        self.value(value, depth)
+        self.value(value, depth, identity)
     }
 
     fn repeated(&mut self, pointer: *const ()) -> bool {
@@ -84,7 +88,7 @@ impl<'e, 'a> Printer<'e, 'a> {
         }
     }
 
-    fn value(&mut self, value: Value<'a>, depth: usize) -> Result<()> {
+    fn value(&mut self, value: Value<'a>, depth: usize, identity: Option<*const ()>) -> Result<()> {
         if self.limited && depth > SHOWN_DEPTH {
             self.out.push('…');
             return Ok(());
@@ -105,7 +109,7 @@ impl<'e, 'a> Printer<'e, 'a> {
                 let shown = self.cut(all.len());
                 for attr in all.iter().take(shown) {
                     let name = self.eval.symbols.name(attr.name);
-                    if is_identifier(name) || !self.limited {
+                    if is_identifier(name) {
                         self.out.push_str(&String::from_utf8_lossy(name));
                     } else {
                         self.string(name);
@@ -118,7 +122,10 @@ impl<'e, 'a> Printer<'e, 'a> {
                 self.out.push('}');
             }
             Value::List(list) => {
-                if !list.0.is_empty() && self.repeated(std::ptr::from_ref(list).cast()) {
+                if !list.0.is_empty()
+                    && depth > 0
+                    && self.repeated(identity.unwrap_or_else(|| std::ptr::from_ref(list).cast()))
+                {
                     return Ok(());
                 }
                 self.out.push_str("[ ");

@@ -5,18 +5,21 @@ use crate::{
     value::{Closure, Env, Prim, Slot, Value},
 };
 
-const MAX_CALLS: usize = 10_000;
+pub(super) const MAX_CALLS: usize = 10_000;
 
 impl<'a> Eval<'a> {
     pub fn call(&self, fun: Value<'a>, args: &[Slot<'a>], pos: Pos) -> Result<Value<'a>> {
+        let _depth = self.enter_call(pos)?;
+        self.apply(fun, args, pos)
+    }
+
+    pub(crate) fn enter_call(&self, pos: Pos) -> Result<super::Depth<'_>> {
         let calls = self.calls.get() + 1;
         if calls > MAX_CALLS {
             return Err(Error::eval(pos, "stack overflow; max-call-depth exceeded"));
         }
         self.calls.set(calls);
-        let result = self.apply(fun, args, pos);
-        self.calls.set(calls - 1);
-        result
+        Ok(super::Depth(&self.calls))
     }
 
     fn apply(&self, mut fun: Value<'a>, mut args: &[Slot<'a>], pos: Pos) -> Result<Value<'a>> {

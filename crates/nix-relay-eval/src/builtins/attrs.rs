@@ -195,6 +195,7 @@ fn map_attrs<'a>(args: &Args<'_, 'a>) -> Result<Value<'a>> {
         let name = eval.wrap_str(eval.symbols.name(attr.name), &[]);
         Attr {
             value: eval.defer(args.slot(0), &[name.into(), attr.value]),
+            pos: crate::pos::Pos::NONE,
             ..*attr
         }
     });

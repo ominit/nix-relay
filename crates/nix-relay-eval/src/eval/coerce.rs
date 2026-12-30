@@ -126,6 +126,33 @@ impl<'a> Eval<'a> {
         Ok(matches!(self.force(kind)?, Value::Str(kind) if kind.text == b"derivation"))
     }
 
+    pub(crate) fn peel(&self, mut value: Value<'a>, mut pos: Pos) -> Result<(Value<'a>, bool)> {
+        let mut through_string = false;
+        let mut depth = self.calls.get();
+        while let Value::Attrs(attrs) = value {
+            if depth >= super::call::MAX_CALLS {
+                return Err(Error::eval(pos, "stack overflow; max-call-depth exceeded"));
+            }
+            depth += 1;
+            if let Some(attr) = attrs.get(self.known.to_string) {
+                through_string = true;
+                pos = attr.pos;
+                value = self
+                    .force_at(attr.value, pos)
+                    .and_then(|fun| self.call(fun, &[value.into()], pos))
+                    .trace(pos, || {
+                        "while calling the `__toString` attribute".to_owned()
+                    })?;
+            } else if let Some(attr) = attrs.get(self.known.out_path) {
+                pos = attr.pos;
+                value = self.force_at(attr.value, pos)?;
+            } else {
+                break;
+            }
+        }
+        Ok((value, through_string))
+    }
+
     pub fn coerce(
         &self,
         value: Value<'a>,
@@ -134,7 +161,7 @@ impl<'a> Eval<'a> {
         pos: Pos,
         doing: &str,
     ) -> Result<&'a [u8]> {
-        let _depth = self.enter(pos)?;
+        let _depth = self.enter_call(pos)?;
         let arena = self.arena;
         let more = |text: &str| -> Result<&'a [u8]> {
             if how.more {
@@ -157,25 +184,21 @@ impl<'a> Eval<'a> {
             Value::Path(path) => {
                 Ok(arena.alloc_slice_copy(&path::canonical(path::external(path.0))))
             }
-            Value::Attrs(attrs) => {
-                let how = Coerce {
-                    keep_slash: false,
-                    ..how
-                };
-                if let Some(to_string) = attrs.value(self.known.to_string) {
-                    let text = self
-                        .force_at(to_string, pos)
-                        .and_then(|to_string| self.call(to_string, &[value.into()], pos))
-                        .trace(pos, || {
-                            "while evaluating the `__toString` attribute".to_owned()
-                        })?;
-                    return self.coerce(text, how, contexts, pos, doing);
-                }
-                let Some(out_path) = attrs.value(self.known.out_path) else {
+            Value::Attrs(_) => {
+                let (value, _) = self.peel(value, pos)?;
+                if matches!(value, Value::Attrs(_)) {
                     return Err(self.uncoercible(value, pos).traced(pos, doing));
-                };
-                let out_path = self.force_at(out_path, pos)?;
-                self.coerce(out_path, how, contexts, pos, doing)
+                }
+                self.coerce(
+                    value,
+                    Coerce {
+                        keep_slash: false,
+                        ..how
+                    },
+                    contexts,
+                    pos,
+                    doing,
+                )
             }
             Value::Null | Value::Bool(false) => more(""),
             Value::Bool(true) => more("1"),

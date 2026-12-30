@@ -3,7 +3,7 @@ use crate::{
     error::Result,
     eval::Eval,
     pos::Pos,
-    value::{Prim, Slot, Value},
+    value::{Prim, Slot, State, Thunk, Value},
 };
 
 mod attrs;
@@ -84,11 +84,14 @@ pub fn globals<'a>(eval: &Eval<'a>, derivation: Option<Value<'a>>) -> Globals<'a
         entries.push((def.name, prim(eval, def)));
     }
 
+    let self_ref = &*eval.arena.alloc(Thunk::new(State::Busy));
     let builtins = eval.attrs_of(
         entries
             .iter()
-            .map(|(name, value)| (eval.symbols.intern(name.as_bytes()), Slot::Ready(*value))),
+            .map(|(name, value)| (eval.symbols.intern(name.as_bytes()), Slot::Ready(*value)))
+            .chain([(eval.known.builtins, Slot::Lazy(self_ref))]),
     );
+    self_ref.set(State::Done(builtins));
     entries.push(("builtins", builtins));
     let mut globals = Globals::new();
     for (name, value) in entries {
@@ -123,6 +126,14 @@ fn constants<'a>(eval: &Eval<'a>) -> Vec<(&'static str, Value<'a>)> {
         ("nixPath", eval.alloc_list(search_path)),
     ];
     if !eval.settings.pure {
+        let seconds = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        constants.push((
+            "currentTime",
+            Value::Int(i64::try_from(seconds).unwrap_or(i64::MAX)),
+        ));
         constants.push((
             "currentSystem",
             eval.alloc_str(eval.settings.system.as_bytes()),
@@ -192,3 +203,16 @@ macro_rules! prims {
     };
 }
 use prims;
+
+fn without_null(text: &str, pos: Pos) -> Result<&[u8]> {
+    if text.contains('\0') {
+        let shown = text.replace('\0', "␀");
+        return Err(crate::error::Error::eval(
+            pos,
+            format!(
+                "input string '{shown}' cannot be represented as Nix string because it contains null bytes"
+            ),
+        ));
+    }
+    Ok(text.as_bytes())
+}

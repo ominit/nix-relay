@@ -104,5 +104,6 @@ tempfile = "3.27.0"
 tokio = { features = ["full"], version = "1.54.1" }
 tokio-tungstenite = "0.30.0"
 toml = "1.2.3"
+toml_parser = "1.1.7"
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "fmt"] }

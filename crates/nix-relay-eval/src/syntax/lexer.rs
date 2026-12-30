@@ -330,7 +330,14 @@ impl<'t> Lexer<'t> {
                     } else if longest == float {
                         Token::Float(
                             parse_number(token)
-                                .filter(|float: &f64| float.is_finite())
+                                .filter(|float: &f64| {
+                                    float.is_normal()
+                                        || (*float == 0.0
+                                            && token
+                                                .iter()
+                                                .take_while(|&&byte| !matches!(byte, b'e' | b'E'))
+                                                .all(|byte| matches!(byte, b'.' | b'0')))
+                                })
                                 .ok_or_else(|| invalid(pos, "float", token))?,
                         )
                     } else if longest == path || longest == home {
