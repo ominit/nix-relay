@@ -178,6 +178,7 @@ impl<'a> Eval<'a> {
             Value::Null | Value::Bool(false) => more(""),
             Value::Bool(true) => more("1"),
             Value::Int(int) => more(&int.to_string()),
+            Value::Float(float) if float.is_nan() => more(if float.is_sign_negative() { "-nan" } else { "nan" }),
             Value::Float(float) => more(&format!("{float:.6}")),
             Value::List(list) if how.more => {
                 let mut text = Vec::new();

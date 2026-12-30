@@ -16,7 +16,7 @@ mod hashes;
 mod json;
 mod lists;
 mod math;
-mod regex;
+pub(crate) mod regex;
 mod strings;
 mod toml;
 mod types;
