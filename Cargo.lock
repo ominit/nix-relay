@@ -1161,14 +1161,10 @@ checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
 name = "nix-relay-eval"
 version = "0.1.0"
 dependencies = [
- "base64 0.23.1",
  "bumpalo",
  "color-eyre",
- "md-5",
  "nix-relay-store",
  "serde_json",
- "sha1 0.11.0",
- "sha2",
 ]
 
 [[package]]

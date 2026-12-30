@@ -23,3 +23,15 @@ fn a_hash_of_another_type_or_length_is_refused() {
     assert!(Digest::parse("abc", Some(Algorithm::Sha256)).is_err());
     assert!(Digest::parse("sha256-AAAA", None).is_err());
 }
+
+#[test]
+fn sri_ignores_padding_and_unused_bits() {
+    let digest = Algorithm::Md5.digest(b"");
+    for hash in [
+        "md5-1B2M2Y8AsgTpgAmY7PhCfg",
+        "md5-1B2M2Y8AsgTpgAmY7PhCfk==",
+        "md5-1B2M2Y8A\nsgTpgAmY7PhCfg==",
+    ] {
+        assert_eq!(Digest::parse(hash, None).ok(), Some(digest.clone()));
+    }
+}

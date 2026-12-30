@@ -1,6 +1,10 @@
 use std::io::Write;
 
-use base64::{Engine, prelude::BASE64_STANDARD};
+use base64::{
+    Engine, alphabet,
+    engine::general_purpose::{GeneralPurpose, NO_PAD},
+    prelude::BASE64_STANDARD,
+};
 use color_eyre::eyre::{Result, bail, eyre};
 use md5::Md5;
 use sha1::Sha1;
@@ -8,7 +12,7 @@ use sha2::{Digest as _, Sha256, Sha512};
 
 use crate::drv::nix32;
 
-const NIX32: &[u8; 32] = b"0123456789abcdfghijklmnpqrsvwxyz";
+pub const NIX32: &[u8; 32] = b"0123456789abcdfghijklmnpqrsvwxyz";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Algorithm {
@@ -149,7 +153,7 @@ impl Digest {
         } else if !sri && rest.len() == nix32_len(size) {
             decode_nix32(rest, size)
         } else if sri || rest.len() == base64_len(size) {
-            BASE64_STANDARD.decode(rest).ok()
+            decode_base64(rest)
         } else {
             bail!(
                 "hash '{rest}' has wrong length for hash algorithm '{}'",
@@ -195,6 +199,27 @@ fn nix32_len(size: usize) -> usize {
 
 fn base64_len(size: usize) -> usize {
     size.div_ceil(3) * 4
+}
+
+fn decode_base64(body: &str) -> Option<Vec<u8>> {
+    const ENGINE: GeneralPurpose = GeneralPurpose::new(
+        &alphabet::STANDARD,
+        NO_PAD.with_decode_allow_trailing_bits(true),
+    );
+    let mut digits: Vec<_> = body
+        .bytes()
+        .take_while(|&c| c != b'=')
+        .filter(|&c| c != b'\n')
+        .collect();
+    if digits.len() % 4 == 1
+        && alphabet::STANDARD
+            .as_str()
+            .as_bytes()
+            .contains(digits.last()?)
+    {
+        digits.pop();
+    }
+    ENGINE.decode(digits).ok()
 }
 
 fn decode_hex(text: &str) -> Option<Vec<u8>> {
