@@ -3,6 +3,7 @@ mod evaluate;
 pub mod evaluator;
 mod flake;
 mod jobs;
+mod load;
 pub mod machine;
 pub mod nix;
 pub mod plan;

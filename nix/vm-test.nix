@@ -39,7 +39,10 @@
       nix.settings.substituters = lib.mkForce ["http://cachehost:5000"];
       nix.package = (import nixpkgsWithBuildTimings {inherit (pkgs.stdenv.hostPlatform) system;}).nixVersions.git;
       system.tools.nixos-rebuild.enable = false;
-      services.nix-relay.worker.enable = true;
+      services.nix-relay.worker = {
+        enable = true;
+        fallback = false;
+      };
     };
   in {
     checks.vm = pkgs.testers.runNixOSTest {
@@ -261,6 +264,7 @@
             assert seconds(sampled["cpu_wait"]) > 1
             assert seconds(sampled["io_wait"]) > 0
             assert sampled["memory_wait"] is not None
+            assert seconds(sampled["slowed"]) < 1
 
         with subtest("what earlier builds used is still known after the relay restarts"):
             usage = measured_steps()[-1]["usage"]
@@ -271,8 +275,19 @@
             print(step)
             assert step["key"] == "busy" and step["priority"] == "background"
             cpu = seconds(usage["cpu_user"]) + seconds(usage["cpu_system"])
-            assert abs(step["millicores"] - 1000 * cpu / seconds(usage["build"])) <= 1
+            assert abs(step["millicores"] - 1000 * cpu / (seconds(usage["build"]) - seconds(usage["sampled"]["slowed"]))) <= 1
             assert seconds(step["time"]) > seconds(usage["fetch"]) + seconds(usage["push"])
+
+        with subtest("other work on a machine is told apart from the build's own"):
+            builder.succeed("systemd-run --unit other sh -c 'while :; do :; done'")
+            builder.succeed("sleep 11")
+            client.succeed("cd /root/proj && echo seventh > nonce && rm -f result && nixr build .#busy 2>&1")
+            builder.succeed("systemctl stop other")
+            step = measured_steps()[-1]
+            print(step)
+            assert step["outside"]["millicores"] > 700
+            assert step["usage"]["sampled"]["others_percent"] > 20
+            assert seconds(step["usage"]["sampled"]["slowed"]) > 1
 
         with subtest("a cancelled step runs on until another one needs its slot"):
             assert builder.succeed("nix config show max-jobs").strip() == "1"
@@ -322,10 +337,6 @@
             local = client.succeed("cd /root/proj && nix eval --raw .#rev.outPath").strip()
             assert client.succeed("readlink /root/proj/result").strip() == local
             client.succeed("grep -q -- '-dirty$' /root/proj/result")
-
-        with subtest("no evaluation fell back to Nix"):
-            for worker in [cachehost, builder]:
-                worker.fail("journalctl -u nix-relay-worker | grep 'Nix evaluated what our evaluator could not'")
       '';
     };
   };

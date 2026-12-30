@@ -86,6 +86,7 @@ impl Context {
         );
         match self.evaluate(build, &expr, outputs.as_deref()).await {
             Ok(plan) => Ok(plan),
+            Err(error) if !self.fallback => Err(error),
             Err(error) => {
                 tracing::info!(build, "evaluating with Nix instead: {error:#}");
                 let plan = self

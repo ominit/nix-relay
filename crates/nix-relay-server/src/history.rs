@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     path::Path,
     time::Duration,
 };
@@ -15,6 +15,8 @@ mod speed;
 const KEPT_RUNS: usize = 10;
 const UNKNOWN_TIME: Duration = Duration::from_secs(10);
 const AVERAGE_SPEED: f64 = 1.0;
+const MOST_SLOWED: f64 = 0.9;
+const QUIET_PERCENT: u64 = 25;
 
 type Runs = BTreeMap<String, VecDeque<Run>>;
 
@@ -24,6 +26,9 @@ struct Run {
     transfer: Duration,
     build: Duration,
     cpu: Option<Duration>,
+    slowed: Option<Duration>,
+    others_percent: Option<u64>,
+    memory: Option<u64>,
 }
 
 #[derive(Default)]
@@ -36,10 +41,36 @@ pub struct History {
     journal: Option<Journal>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Estimate {
     pub time: Duration,
     pub millicores: Option<u64>,
+    pub memory: Option<u64>,
+    average: Option<Took>,
+    machines: BTreeMap<String, Took>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Took {
+    pub transfer: f64,
+    pub build: f64,
+}
+
+impl Estimate {
+    pub const fn is_known(&self) -> bool {
+        self.average.is_some()
+    }
+
+    pub fn on(&self, machine: &str) -> Option<Took> {
+        self.machines.get(machine).copied()
+    }
+
+    pub fn on_average(&self) -> Took {
+        self.average.unwrap_or(Took {
+            transfer: 0.0,
+            build: self.time.as_secs_f64(),
+        })
+    }
 }
 
 impl History {
@@ -59,6 +90,9 @@ impl History {
             transfer: usage.fetch.saturating_add(usage.push),
             build: usage.build,
             cpu: cpu(usage),
+            slowed: usage.sampled.and_then(|sampled| sampled.slowed),
+            others_percent: usage.sampled.and_then(|sampled| sampled.others_percent),
+            memory: usage.sampled.and_then(|sampled| sampled.peak_memory),
         };
         if let Some(journal) = &self.journal {
             journal.append(&name, &run);
@@ -72,7 +106,9 @@ impl History {
 
     fn learn(&mut self) {
         self.speeds = speeds(&self.runs);
-        self.average = self.mean_time(self.runs.values().flatten());
+        self.average = self
+            .mean(self.runs.values().flatten())
+            .and_then(|took| took.total());
         self.learned = self.runs.values().map(VecDeque::len).sum();
         self.new = 0;
     }
@@ -83,30 +119,66 @@ impl History {
 
     pub fn estimate(&self, drv: &str) -> Estimate {
         let runs = self.runs.get(&key(drv));
+        let runs = || runs.into_iter().flatten();
+        let average = self.mean(runs());
+        let machines: BTreeSet<&String> = runs().map(|run| &run.machine).collect();
         Estimate {
-            time: runs
-                .and_then(|runs| self.mean_time(runs))
+            time: average
+                .and_then(|took| took.total())
                 .or(self.average)
                 .unwrap_or(UNKNOWN_TIME),
-            millicores: runs.and_then(|runs| runs.iter().filter_map(Run::millicores).max()),
+            millicores: runs().filter_map(Run::millicores).max(),
+            memory: runs().filter_map(|run| run.memory).max(),
+            average,
+            machines: machines
+                .into_iter()
+                .filter_map(|machine| {
+                    let took = mean(runs().filter(|run| run.machine == *machine), |_| 1.0)?;
+                    Some((machine.clone(), took))
+                })
+                .collect(),
         }
     }
 
-    fn mean_time<'a>(&self, runs: impl IntoIterator<Item = &'a Run>) -> Option<Duration> {
-        let mut total = 0.0;
-        let mut count = 0.0;
-        for run in runs {
-            total +=
-                run.transfer.as_secs_f64() + run.build.as_secs_f64() * self.speed(&run.machine);
-            count += 1.0;
-        }
-        Duration::try_from_secs_f64(total / count).ok()
+    fn mean<'a>(&self, runs: impl IntoIterator<Item = &'a Run>) -> Option<Took> {
+        mean(runs, |run| self.speed(&run.machine))
+    }
+}
+
+fn mean<'a>(runs: impl IntoIterator<Item = &'a Run>, speed: impl Fn(&Run) -> f64) -> Option<Took> {
+    let (mut transfer, mut build, mut count) = (0.0, 0.0, 0.0);
+    for run in runs {
+        transfer += run.transfer.as_secs_f64();
+        build += run.undisturbed().as_secs_f64() * speed(run);
+        count += 1.0;
+    }
+    (count > 0.0).then(|| Took {
+        transfer: transfer / count,
+        build: build / count,
+    })
+}
+
+impl Took {
+    fn total(self) -> Option<Duration> {
+        Duration::try_from_secs_f64(self.transfer + self.build).ok()
     }
 }
 
 impl Run {
+    fn undisturbed(&self) -> Duration {
+        let slowed = self.slowed.unwrap_or_default();
+        self.build
+            .saturating_sub(slowed.min(self.build.mul_f64(MOST_SLOWED)))
+    }
+
+    fn is_quiet(&self) -> bool {
+        self.others_percent
+            .is_some_and(|percent| percent <= QUIET_PERCENT)
+    }
+
     fn millicores(&self) -> Option<u64> {
-        let millicores = (self.cpu?.as_nanos() * 1000).checked_div(self.build.as_nanos())?;
+        let time = self.undisturbed().as_nanos();
+        let millicores = (self.cpu?.as_nanos() * 1000).checked_div(time)?;
         u64::try_from(millicores).ok()
     }
 }

@@ -1,13 +1,13 @@
 use super::*;
-use crate::scheduler::workers::Standing;
+use crate::scheduler::{place::Place, workers::Standing};
 
 const STEPS: usize = 60;
 const OPERATIONS: usize = 400;
 
-struct Random(u64);
+pub(super) struct Random(pub(super) u64);
 
 impl Random {
-    fn below(&mut self, limit: usize) -> usize {
+    pub(super) fn below(&mut self, limit: usize) -> usize {
         self.0 = self.0.wrapping_mul(6_364_136_223_846_793_005) + 1;
         usize::try_from(self.0 >> 33).unwrap() % limit
     }
@@ -270,7 +270,7 @@ impl World {
             .map(|(drv, node)| {
                 let priorities = node.builds.iter().map(|id| self.s.builds[id].priority);
                 let priority = priorities.max().unwrap_or(Priority::Background);
-                (drv, (priority, node.time))
+                (drv, (priority, node.estimate.time))
             })
             .collect();
         let mut changed = true;
@@ -280,7 +280,7 @@ impl World {
                 let (priority, chain) = expected[drv];
                 for input in node.pending.keys() {
                     if let Some(before) = expected.get_mut(input) {
-                        let time = self.s.nodes[input].time;
+                        let time = self.s.nodes[input].estimate.time;
                         let after = (before.0.max(priority), before.1.max(time + chain));
                         changed |= *before != after;
                         *before = after;
@@ -297,7 +297,11 @@ impl World {
             if node.state == NodeState::Ready {
                 ready.insert(node.urgency());
                 for (id, worker) in self.s.builders(node) {
-                    assert!(!worker.running.is_empty(), "{drv} waits for idle {id}");
+                    let place = self.s.place(node, &BTreeMap::new());
+                    assert!(
+                        !worker.running.is_empty() || matches!(place, Some(Place::Later(_))),
+                        "{drv} waits for idle {id}"
+                    );
                     let same = worker.running.get(drv);
                     assert!(same.is_none_or(|running| running.standing == Standing::Stopping));
                 }
@@ -306,8 +310,12 @@ impl World {
         assert_eq!(self.s.ready, ready);
         if self.stopping.is_empty() {
             for (_, drv) in &ready {
-                let held = self.s.builders(&self.s.nodes[drv]).count();
-                if held > 0 {
+                let node = &self.s.nodes[drv];
+                let place = self.s.place(node, &BTreeMap::new());
+                if matches!(place, Some(Place::Later(_))) {
+                    continue;
+                }
+                if self.s.builders(node).count() > 0 {
                     assert!(self.s.make_room(drv, &BTreeMap::new()).is_none(), "{drv}");
                     break;
                 }

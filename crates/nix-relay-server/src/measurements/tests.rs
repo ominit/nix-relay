@@ -28,7 +28,12 @@ fn sent() -> Note {
         builds: vec![7],
         priority: Priority::Background,
         time: Duration::from_secs(5),
+        expected: Duration::from_secs(6),
         millicores: Some(1500),
+        outside: Some(Load {
+            millicores: 700,
+            memory: 9,
+        }),
         chain: Duration::from_secs(9),
         running: vec!["other".to_owned()],
     };
@@ -118,7 +123,9 @@ fn finished_steps_are_saved_with_their_times_and_usage() {
         "sent": 20,
         "finished": 30,
         "time": Duration::from_secs(5),
+        "expected": Duration::from_secs(6),
         "millicores": 1500,
+        "outside": {"millicores": 700, "memory": 9},
         "chain": Duration::from_secs(9),
         "running": ["other"],
         "outcome": "succeeded",

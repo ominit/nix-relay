@@ -1,3 +1,5 @@
+use nix_relay_protocol::Sampled;
+
 use super::*;
 
 fn path(name: &str) -> String {
@@ -94,6 +96,47 @@ fn cores_come_from_the_least_crowded_run() {
     assert_eq!(history.estimate(&path("a")).millicores, Some(7500));
     assert_eq!(history.estimate(&path("b")).millicores, None);
     assert_eq!(history.estimate(&path("instant")).millicores, None);
+}
+
+fn disturbed(time: u64, cpu: u64, slowed: u64) -> Usage {
+    Usage {
+        sampled: Some(Sampled {
+            peak_millicores: 0,
+            peak_memory: Some(slowed),
+            read: None,
+            written: None,
+            cpu_wait: None,
+            memory_wait: None,
+            io_wait: None,
+            slowed: Some(Duration::from_secs(slowed)),
+            others_percent: Some(50),
+        }),
+        ..usage(time, Some(cpu))
+    }
+}
+
+#[test]
+fn time_lost_to_other_work_does_not_count() {
+    let mut history = History::default();
+    history.record(&path("a"), "m", &disturbed(200, 100, 100));
+    let estimate = history.estimate(&path("a"));
+    assert_eq!(estimate.time, Duration::from_secs(100));
+    assert_eq!(estimate.millicores, Some(1000));
+    assert_eq!(estimate.memory, Some(100));
+    history.record(&path("b"), "m", &disturbed(200, 100, 900));
+    assert_eq!(time(&history, "b"), 20);
+}
+
+#[test]
+fn each_machine_has_its_own_time() {
+    let mut history = History::default();
+    history.record(&path("a"), "fast", &usage(100, Some(100)));
+    history.record(&path("a"), "slow", &usage(400, Some(400)));
+    let estimate = history.estimate(&path("a"));
+    let build = |machine| estimate.on(machine).map(|took| took.build);
+    assert_eq!(build("fast"), Some(100.0));
+    assert_eq!(build("slow"), Some(400.0));
+    assert_eq!(build("new"), None);
 }
 
 #[test]

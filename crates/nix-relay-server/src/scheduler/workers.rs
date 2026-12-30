@@ -1,9 +1,10 @@
 use std::{
     cmp::Reverse,
     collections::{BTreeMap, BTreeSet},
+    time::Duration,
 };
 
-use nix_relay_protocol::{DrvPath, Job, PlannedDerivation, Priority, WorkerInfo};
+use nix_relay_protocol::{DrvPath, Job, Load, PlannedDerivation, Priority, WorkerInfo};
 
 use super::{Node, NodeState, Scheduler, WorkerId};
 use crate::measurements::{Note, Sent};
@@ -14,6 +15,7 @@ const MOST_CORES: usize = 1 << 16;
 pub struct Worker {
     pub info: WorkerInfo,
     pub cache_host: bool,
+    pub outside: Option<Load>,
     pub running: BTreeMap<DrvPath, Running>,
 }
 
@@ -22,6 +24,19 @@ pub struct Running {
     pub standing: Standing,
     share: Share,
     order: u64,
+    started: Duration,
+    expected: Option<Duration>,
+}
+
+impl Running {
+    fn left(&self, now: Duration) -> Option<Duration> {
+        if self.standing == Standing::Stopping {
+            return Some(Duration::ZERO);
+        }
+        let elapsed = now.saturating_sub(self.started);
+        let left = self.expected?.saturating_sub(elapsed);
+        Some(if left.is_zero() { elapsed } else { left })
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -33,13 +48,29 @@ pub enum Standing {
 
 struct Share {
     millicores: u64,
+    memory: u64,
     priority: Priority,
+}
+
+#[derive(Clone, Copy)]
+struct Kept {
+    millicores: u64,
+    memory: u64,
+}
+
+impl Kept {
+    fn most(before: Option<Self>, kept: Self) -> Self {
+        before.map_or(kept, |before| Self {
+            millicores: before.millicores.max(kept.millicores),
+            memory: before.memory.max(kept.memory),
+        })
+    }
 }
 
 #[derive(Default)]
 pub struct Claims {
-    kept_when_starting: Option<u64>,
-    kept_when_stopping: Option<u64>,
+    kept_when_starting: Option<Kept>,
+    kept_when_stopping: Option<Kept>,
     promised: Vec<Share>,
 }
 
@@ -57,23 +88,51 @@ impl Worker {
         self.jobs().saturating_sub(self.running.len())
     }
 
-    fn millicores(&self) -> u64 {
-        self.info.cores.min(MOST_CORES) as u64 * 1000
+    pub fn millicores(&self) -> u64 {
+        self.info.cores.clamp(1, MOST_CORES) as u64 * 1000
     }
 
     fn share(&self, node: &Node) -> Share {
         Share {
             millicores: node
+                .estimate
                 .millicores
                 .unwrap_or_else(|| self.millicores() / self.jobs() as u64)
                 .min(self.millicores()),
+            memory: node
+                .estimate
+                .memory
+                .unwrap_or_default()
+                .min(self.info.memory),
             priority: node.priority,
         }
     }
 
-    fn load(&self) -> u64 {
+    pub fn wanted(&self, node: &Node) -> u64 {
+        node.estimate
+            .millicores
+            .unwrap_or_else(|| self.share(node).millicores)
+    }
+
+    fn outside_millicores(&self) -> u64 {
+        self.outside
+            .map_or(0, |load| load.millicores.min(self.millicores()))
+    }
+
+    pub fn load(&self) -> u64 {
         let shares = self.running.values().map(|running| &running.share);
-        shares.map(|share| share.millicores).sum()
+        self.outside_millicores() + shares.map(|share| share.millicores).sum::<u64>()
+    }
+
+    fn kept(&self, share: &Share) -> Kept {
+        Kept {
+            millicores: if self.is_light(share) {
+                share.millicores
+            } else {
+                0
+            },
+            memory: share.memory,
+        }
     }
 
     fn is_light(&self, share: &Share) -> bool {
@@ -91,35 +150,88 @@ impl Worker {
     fn has_room(
         &self,
         node: &Node,
-        kept: Option<u64>,
+        kept: Option<Kept>,
         promised: &[Share],
         stays: impl Fn(&Running) -> bool,
     ) -> bool {
-        let staying = self.running.values().filter(|running| stays(running));
-        if staying.count() + promised.len() >= self.jobs()
-            || self.running.get(&node.spec.drv).is_some_and(&stays)
-        {
+        if self.running.get(&node.spec.drv).is_some_and(&stays) {
             return false;
         }
-        let half = self.millicores() / 2;
-        let full = self.millicores() * FULL_PERCENT / 100;
-        let step = self.share(node);
-        let competing: Vec<&Share> = self
-            .running
-            .values()
-            .filter(|running| stays(running) && running.share.priority >= step.priority)
+        let staying = self.running.values().filter(|running| stays(running));
+        let beside: Vec<&Share> = staying
             .map(|running| &running.share)
             .chain(promised)
             .collect();
-        let load: u64 = competing.iter().map(|share| share.millicores).sum();
-        if self.is_light(&step) {
-            let lights = competing.iter().filter(|share| self.is_light(share));
-            let lights: u64 = lights.map(|share| share.millicores).sum();
+        let step = self.share(node);
+        beside.len() < self.jobs()
+            && self.has_memory(&step, &beside, kept)
+            && self.has_cores(&step, &beside, kept)
+    }
+
+    fn has_memory(&self, step: &Share, beside: &[&Share], kept: Option<Kept>) -> bool {
+        let wanted = step.memory + kept.map_or(0, |kept| kept.memory);
+        if beside.is_empty() || wanted == 0 {
+            return true;
+        }
+        let outside = self.outside.map_or(0, |load| load.memory);
+        let used: u64 = beside.iter().map(|share| share.memory).sum();
+        outside.saturating_add(used).saturating_add(wanted) <= self.info.memory
+    }
+
+    fn has_cores(&self, step: &Share, beside: &[&Share], kept: Option<Kept>) -> bool {
+        let half = self.millicores() / 2;
+        let full = self.millicores() * FULL_PERCENT / 100;
+        let competing = || {
+            let shares = beside.iter();
+            shares.filter(|share| share.priority >= step.priority)
+        };
+        let outside = if competing().next().is_some() {
+            self.outside_millicores()
+        } else {
+            0
+        };
+        let load = outside + competing().map(|share| share.millicores).sum::<u64>();
+        if self.is_light(step) {
+            let lights = competing().filter(|share| self.is_light(share));
+            let lights = outside + lights.map(|share| share.millicores).sum::<u64>();
             load + step.millicores <= full
-                && kept.is_none_or(|kept| lights + step.millicores + kept <= half)
+                && kept.is_none_or(|kept| lights + step.millicores + kept.millicores <= half)
         } else {
             load <= half
         }
+    }
+
+    pub fn has_room_now(&self, node: &Node, claims: Option<&Claims>) -> bool {
+        let kept = claims.and_then(|claims| claims.kept_when_starting);
+        self.has_room(node, kept, &[], |_| true)
+    }
+
+    pub fn room_later(
+        &self,
+        node: &Node,
+        claims: Option<&Claims>,
+        now: Duration,
+    ) -> Option<(Duration, u64)> {
+        let kept = claims.and_then(|claims| claims.kept_when_stopping);
+        let promised = claims.map_or(&[][..], |claims| &claims.promised);
+        let mut ending: Vec<(Duration, u64)> = self
+            .running
+            .values()
+            .filter_map(|running| Some((running.left(now)?, running.order)))
+            .collect();
+        ending.sort_unstable();
+        ending.iter().find_map(|&last| {
+            let stays = |running: &Running| {
+                let mut ended = ending.iter().take_while(|&&end| end <= last);
+                ended.all(|&(_, order)| order != running.order)
+            };
+            self.has_room(node, kept, promised, stays).then(|| {
+                let staying = self.running.values().filter(|running| stays(running));
+                let shares = staying.map(|running| &running.share).chain(promised);
+                let load = shares.map(|share| share.millicores).sum::<u64>();
+                (last.0, self.outside_millicores() + load)
+            })
+        })
     }
 
     fn stops_to_fit(&self, node: &Node, claims: Option<&Claims>) -> Option<Vec<&Running>> {
@@ -148,14 +260,6 @@ impl Worker {
             }
         }
         Some(stopped)
-    }
-
-    fn pace(&self, node: &Node, speed: f64) -> f64 {
-        let wanted = node
-            .millicores
-            .unwrap_or_else(|| self.share(node).millicores);
-        let crowd = (self.load() as f64 + wanted as f64) / self.millicores() as f64;
-        (speed / crowd.max(1.0) * 10.0).round()
     }
 }
 
@@ -189,26 +293,6 @@ impl Scheduler {
             .map(|(&id, w)| (id, w))
     }
 
-    pub(super) fn pick_worker(
-        &self,
-        node: &Node,
-        claims: &BTreeMap<WorkerId, Claims>,
-    ) -> Option<WorkerId> {
-        self.builders(node)
-            .filter(|(id, w)| {
-                let kept = claims.get(id).and_then(|claims| claims.kept_when_starting);
-                w.has_room(node, kept, &[], |_| true)
-            })
-            .map(|(id, w)| {
-                let pace = w.pace(node, self.history.speed(&w.info.machine));
-                (id, pace, w.millicores().saturating_sub(w.load()))
-            })
-            .max_by(|(_, pace, free), (_, other_pace, other_free)| {
-                pace.total_cmp(other_pace).then(free.cmp(other_free))
-            })
-            .map(|(id, ..)| id)
-    }
-
     pub(super) fn make_room(
         &mut self,
         drv: &str,
@@ -239,18 +323,28 @@ impl Scheduler {
     ) {
         for (id, worker) in self.builders(node) {
             let share = worker.share(node);
-            let kept = Some(if worker.is_light(&share) {
-                share.millicores
-            } else {
-                0
-            });
+            let kept = worker.kept(&share);
             let claims = claims.entry(id).or_default();
-            claims.kept_when_starting = claims.kept_when_starting.max(kept);
+            claims.kept_when_starting = Some(Kept::most(claims.kept_when_starting, kept));
             if place.is_none() {
-                claims.kept_when_stopping = claims.kept_when_stopping.max(kept);
+                claims.kept_when_stopping = Some(Kept::most(claims.kept_when_stopping, kept));
             } else if place == Some(id) {
                 claims.promised.push(share);
             }
+        }
+    }
+
+    pub(super) fn hold(
+        &self,
+        node: &Node,
+        worker: WorkerId,
+        claims: &mut BTreeMap<WorkerId, Claims>,
+    ) {
+        if let Some(w) = self.workers.get(&worker) {
+            let share = w.share(node);
+            let claims = claims.entry(worker).or_default();
+            claims.kept_when_starting = Some(Kept::most(claims.kept_when_starting, w.kept(&share)));
+            claims.promised.push(share);
         }
     }
 
@@ -259,12 +353,15 @@ impl Scheduler {
             && let Some(w) = self.workers.get_mut(&worker)
         {
             node.state = NodeState::Running(worker);
+            let expected = w.time_beside(node, &self.history, w.load());
             let sent = Sent {
                 drv: job.drv.clone(),
                 builds: node.builds.iter().copied().collect(),
                 priority: node.priority,
-                time: node.time,
-                millicores: node.millicores,
+                time: node.estimate.time,
+                expected,
+                millicores: node.estimate.millicores,
+                outside: w.outside,
                 chain: node.chain,
                 running: w.running.keys().cloned().collect(),
             };
@@ -276,6 +373,8 @@ impl Scheduler {
                 standing: Standing::Wanted,
                 share,
                 order: self.started,
+                started: self.now,
+                expected: node.estimate.is_known().then_some(expected),
             };
             w.running.insert(job.drv.clone(), running);
         }

@@ -18,7 +18,8 @@ impl Fake {
         let dir = tempfile::tempdir().unwrap();
         let users = dir.path().join("users");
         fs::create_dir(&users).unwrap();
-        let watch = Watch::new(&users, DRV).unwrap();
+        let stat = dir.path().join("stat");
+        let watch = Watch::new(&users, &stat, Arc::default(), DRV).unwrap();
         Self { dir, watch }
     }
 
@@ -39,6 +40,14 @@ impl Fake {
             fs::write(cgroup.join(name), contents).unwrap();
         }
         cgroup
+    }
+
+    fn machine(&self, ticks: u64) {
+        fs::write(
+            &self.watch.stat,
+            format!("cpu  {ticks} 0 0 0 0 0 0 0 0 0\n"),
+        )
+        .unwrap();
     }
 
     fn sample(&mut self) -> ControlFlow<()> {
@@ -62,7 +71,7 @@ fn reads_every_measurement_of_the_matching_build() {
         HASH,
         &[
             ("cpu.stat", "usage_usec 100000\nuser_usec 90000\n"),
-            ("memory.peak", "4096\n"),
+            ("memory.stat", "anon 4000\nfile 900000\nshmem 96\n"),
             (
                 "io.stat",
                 "8:0 rbytes=10 wbytes=200 rios=1 wios=2 dbytes=5 dios=1\n8:16 rbytes=30 wbytes=400 rios=1 wios=2 dbytes=5 dios=1\n",
@@ -83,6 +92,8 @@ fn reads_every_measurement_of_the_matching_build() {
             cpu_wait: Some(Duration::from_micros(11)),
             memory_wait: Some(Duration::from_micros(12)),
             io_wait: Some(Duration::from_micros(13)),
+            slowed: None,
+            others_percent: None,
         })
     );
 }
@@ -109,6 +120,8 @@ fn leaves_out_what_the_cgroup_does_not_have() {
             cpu_wait: None,
             memory_wait: None,
             io_wait: None,
+            slowed: None,
+            others_percent: None,
         })
     );
 }
@@ -132,9 +145,10 @@ fn keeps_looking_until_the_build_starts() {
 fn ignores_a_build_that_someone_else_already_started() {
     let fake = Fake::new();
     let cgroup = fake.build(30001, HASH, &[("cpu.stat", "usage_usec 100000\n")]);
-    assert!(Watch::new(&fake.watch.cgroups, DRV).is_none());
+    let watch = || Watch::new(&fake.watch.cgroups, &fake.watch.stat, Arc::default(), DRV);
+    assert!(watch().is_none());
     fs::remove_dir_all(cgroup).unwrap();
-    assert!(Watch::new(&fake.watch.cgroups, DRV).is_some());
+    assert!(watch().is_some());
 }
 
 #[test]
@@ -160,9 +174,38 @@ fn keeps_the_peak_and_the_last_totals_when_the_cgroup_goes_away() {
     assert_eq!(sampled.cpu_wait, Some(Duration::from_micros(2)));
 }
 
+fn beside(own: u64, machine_ticks: u64, waited: u64) -> Sampled {
+    let mut fake = Fake::new();
+    let cgroup = fake.build(
+        30001,
+        HASH,
+        &[
+            ("cpu.stat", "usage_usec 1\n"),
+            ("cpu.pressure", &pressure(0)),
+        ],
+    );
+    fake.machine(1000);
+    assert!(fake.sample().is_continue());
+    fake.machine(1000 + machine_ticks);
+    fs::write(cgroup.join("cpu.stat"), format!("usage_usec {own}\n")).unwrap();
+    fs::write(cgroup.join("cpu.pressure"), pressure(waited)).unwrap();
+    assert!(fake.sample().is_continue());
+    let end = fake.watch.last + Duration::from_secs(1);
+    fake.watch.finish(end).unwrap()
+}
+
+#[test]
+fn waiting_counts_as_slowed_only_for_the_part_others_used() {
+    assert_eq!(beside(1_000_001, 100, 800_000).slowed, Some(Duration::ZERO));
+    let shared = beside(1_000_001, 400, 800_000);
+    assert_eq!(shared.slowed, Some(Duration::from_millis(600)));
+    assert!(shared.others_percent.unwrap() > 0);
+    assert_eq!(beside(1_000_001, 400, 0).slowed, Some(Duration::ZERO));
+}
+
 #[tokio::test]
 async fn stops_when_the_build_is_dropped() {
-    let Sampler { stop, task } = Sampler::start(DRV);
+    let Sampler { stop, task } = Sampler::start(DRV, Arc::default());
     drop(stop);
     let sampled = tokio::time::timeout(Duration::from_secs(10), task).await;
     assert_eq!(sampled.unwrap().unwrap(), None);

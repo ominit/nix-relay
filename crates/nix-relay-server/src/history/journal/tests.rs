@@ -4,7 +4,7 @@ use std::{
 };
 
 use super::*;
-use crate::history::{Estimate, History, tests::usage};
+use crate::history::{History, tests::usage};
 
 const DRV: &str = "/nix/store/647c6ibvpl6wi04whphg1whl2z0nvwy4-a-1.0.drv";
 
@@ -12,11 +12,9 @@ fn record(history: &mut History, time: u64) {
     history.record(DRV, "m", &usage(time, Some(time * 2)));
 }
 
-fn estimate(time: u64) -> Estimate {
-    Estimate {
-        time: Duration::from_secs(time),
-        millicores: Some(2000),
-    }
+fn estimate(history: &History) -> (u64, Option<u64>) {
+    let estimate = history.estimate(DRV);
+    (estimate.time.as_secs(), estimate.millicores)
 }
 
 fn wait_for_lines(dir: &Path, count: usize) -> String {
@@ -38,7 +36,7 @@ fn runs_survive_a_restart() {
     record(&mut history, 40);
     record(&mut history, 60);
     wait_for_lines(dir.path(), 2);
-    assert_eq!(History::open(Some(dir.path())).estimate(DRV), estimate(50));
+    assert_eq!(estimate(&History::open(Some(dir.path()))), (50, Some(2000)));
 }
 
 #[test]
@@ -53,7 +51,7 @@ fn a_full_history_moves_aside_and_still_counts() {
     let mut history = History::open(Some(dir.path()));
     record(&mut history, 60);
     wait_for_lines(dir.path(), 1);
-    assert_eq!(History::open(Some(dir.path())).estimate(DRV), estimate(50));
+    assert_eq!(estimate(&History::open(Some(dir.path()))), (50, Some(2000)));
 }
 
 #[test]
@@ -69,7 +67,7 @@ fn runs_moved_aside_are_older_than_the_rest() {
         record(&mut history, 40);
     }
     wait_for_lines(dir.path(), 10);
-    assert_eq!(History::open(Some(dir.path())).estimate(DRV), estimate(40));
+    assert_eq!(estimate(&History::open(Some(dir.path()))), (40, Some(2000)));
 }
 
 #[test]
@@ -82,7 +80,7 @@ fn unreadable_lines_are_skipped() {
     saved.extend(line.as_bytes());
     saved.extend(&line.as_bytes()[..20]);
     std::fs::write(dir.path().join(FILE), saved).unwrap();
-    assert_eq!(History::open(Some(dir.path())).estimate(DRV), estimate(40));
+    assert_eq!(estimate(&History::open(Some(dir.path()))), (40, Some(2000)));
 }
 
 #[test]
@@ -90,5 +88,5 @@ fn an_unusable_directory_leaves_the_history_in_memory() {
     let dir = tempfile::tempdir().unwrap();
     let mut history = History::open(Some(&dir.path().join("missing")));
     record(&mut history, 40);
-    assert_eq!(history.estimate(DRV), estimate(40));
+    assert_eq!(estimate(&history), (40, Some(2000)));
 }

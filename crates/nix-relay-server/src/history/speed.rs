@@ -30,14 +30,21 @@ pub fn speeds(runs: &Runs) -> BTreeMap<String, f64> {
 }
 
 fn costs(runs: &VecDeque<Run>) -> Vec<(&str, f64)> {
+    let mut quiet: BTreeMap<&str, Vec<f64>> = BTreeMap::new();
     let mut logs: BTreeMap<&str, Vec<f64>> = BTreeMap::new();
     for run in runs {
         if let Some(cpu) = run.cpu.filter(|cpu| !cpu.is_zero()) {
+            let logs = if run.is_quiet() {
+                &mut quiet
+            } else {
+                &mut logs
+            };
             logs.entry(&run.machine)
                 .or_default()
                 .push(cpu.as_secs_f64().ln());
         }
     }
+    logs.extend(quiet);
     logs.into_iter()
         .map(|(machine, logs)| (machine, mean(logs.into_iter())))
         .collect()

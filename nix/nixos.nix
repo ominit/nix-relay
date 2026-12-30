@@ -47,6 +47,11 @@
             defaultText = lib.literalExpression "inputs.nix-relay.packages.\${pkgs.stdenv.hostPlatform.system}.nix-relay-worker";
             description = "The nix-relay-worker package to run.";
           };
+          fallback = lib.mkOption {
+            type = lib.types.bool;
+            default = true;
+            description = "Whether to evaluate with Nix when nix-relay's own evaluator fails, and to build a path again when fetching it fails. Turn it off when testing, so those failures fail the build.";
+          };
         };
 
         nixr = {
@@ -96,11 +101,12 @@
             after = ["network-online.target"];
             path = [config.nix.package pkgs.gitMinimal];
             serviceConfig = {
-              ExecStart = utils.escapeSystemdExecArgs [
-                (lib.getExe' cfg.worker.package "nix-relay-worker")
-                "--relay"
-                cfg.relay
-              ];
+              ExecStart = utils.escapeSystemdExecArgs ([
+                  (lib.getExe' cfg.worker.package "nix-relay-worker")
+                  "--relay"
+                  cfg.relay
+                ]
+                ++ lib.optional (!cfg.worker.fallback) "--no-fallback");
               Restart = "always";
               RestartSec = 5;
             };

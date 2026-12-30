@@ -23,6 +23,7 @@ use tokio_tungstenite::{
 use crate::{
     evaluator::Language,
     jobs::{Context, PushReply},
+    load::{self, Ledger},
     nix::{self, Outbox, Outgoing},
     plan::{Caches, Planner, cache_urls},
     roots::Roots,
@@ -35,6 +36,7 @@ pub struct Settings {
     pub relay: String,
     pub info: WorkerInfo,
     pub gc_roots: PathBuf,
+    pub fallback: bool,
 }
 
 pub async fn run(settings: &Settings) -> Result<()> {
@@ -107,7 +109,12 @@ pub async fn run(settings: &Settings) -> Result<()> {
         needs: Mutex::new(HashMap::new()),
         next_need: AtomicU64::new(0),
         stops: Mutex::new(HashMap::new()),
+        ledger: Arc::new(Ledger::default()),
+        fallback: settings.fallback,
     });
+    let cgroups = nix::config("use-cgroups")
+        .await
+        .is_ok_and(|on| on == "true");
 
     let writer = tokio::spawn(async move {
         while let Some(waiting) = outgoing.recv().await {
@@ -122,6 +129,7 @@ pub async fn run(settings: &Settings) -> Result<()> {
     });
 
     let mut tasks = JoinSet::new();
+    tasks.spawn(load::report(ctx.out.clone(), ctx.ledger.clone(), cgroups));
     let mut uploads: HashMap<BuildId, mpsc::Sender<Vec<u8>>> = HashMap::new();
     let mut evals: HashMap<BuildId, AbortHandle> = HashMap::new();
     let (finished, mut finishes) = mpsc::unbounded_channel::<BuildId>();

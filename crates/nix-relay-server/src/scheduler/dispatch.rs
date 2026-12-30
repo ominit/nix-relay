@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use nix_relay_protocol::{BuildId, ClientEvent, RelayMessage};
 
-use super::{Action, ExpansionState, Phase, Scheduler, WorkerId};
+use super::{Action, ExpansionState, Phase, Scheduler, WorkerId, place::Place};
 
 impl Scheduler {
     pub(super) fn dispatch(&mut self) -> Vec<Action> {
@@ -73,19 +73,26 @@ impl Scheduler {
             if !self.builders(node).any(|(id, _)| open.contains(&id)) {
                 continue;
             }
-            let Some(worker) = self.pick_worker(node, &claims) else {
-                let place = self.make_room(drv, &claims).map(|(worker, stopped)| {
-                    let stop = |drv| Action::Worker(worker, RelayMessage::Stop { drv });
-                    actions.extend(stopped.into_iter().map(stop));
-                    worker
-                });
-                if let Some(node) = self.nodes.get(drv) {
-                    self.claim(node, place, &mut claims);
+            let worker = match self.place(node, &claims) {
+                Some(Place::Now(worker)) => worker,
+                Some(Place::Later(worker)) => {
+                    self.hold(node, worker, &mut claims);
+                    continue;
                 }
-                if place.is_some() {
-                    open = self.open_workers();
+                None => {
+                    let place = self.make_room(drv, &claims).map(|(worker, stopped)| {
+                        let stop = |drv| Action::Worker(worker, RelayMessage::Stop { drv });
+                        actions.extend(stopped.into_iter().map(stop));
+                        worker
+                    });
+                    if let Some(node) = self.nodes.get(drv) {
+                        self.claim(node, place, &mut claims);
+                    }
+                    if place.is_some() {
+                        open = self.open_workers();
+                    }
+                    continue;
                 }
-                continue;
             };
             started.push(urgency.clone());
             let job = node.job();

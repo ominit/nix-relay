@@ -5,7 +5,7 @@ use std::{
 };
 
 use nix_relay_protocol::{
-    BuildId, BuildRequest, BuildResult, ClientEvent, DrvPath, EvalResult, Job, Outcome, Plan,
+    BuildId, BuildRequest, BuildResult, ClientEvent, DrvPath, EvalResult, Job, Load, Outcome, Plan,
     PlannedDerivation, PlannedOutput, Priority, Realised, RelayMessage, StorePath, WorkerInfo,
     store_path_name,
 };
@@ -24,6 +24,7 @@ mod chains;
 mod dispatch;
 mod inputs;
 mod needs;
+mod place;
 mod workers;
 
 pub type WorkerId = u64;
@@ -49,8 +50,7 @@ struct Node {
     known: HashMap<DrvPath, BTreeMap<String, StorePath>>,
     pending: Pending,
     dependents: HashSet<DrvPath>,
-    time: Duration,
-    millicores: Option<u64>,
+    estimate: Estimate,
     chain: Duration,
     priority: Priority,
     builds: BTreeSet<BuildId>,
@@ -65,7 +65,7 @@ impl Node {
         priority: Priority,
         estimate: Estimate,
     ) -> Self {
-        let Estimate { time, millicores } = estimate;
+        let time = estimate.time;
         let mut known: HashMap<DrvPath, BTreeMap<String, StorePath>> = HashMap::new();
         for Realised { drv, output, path } in &spec.known {
             known
@@ -83,8 +83,7 @@ impl Node {
             known,
             pending,
             dependents: HashSet::new(),
-            time,
-            millicores,
+            estimate,
             chain: time,
             priority,
             builds: BTreeSet::from([build]),
@@ -161,6 +160,7 @@ pub struct Scheduler {
     nodes: HashMap<DrvPath, Node>,
     ready: BTreeSet<Urgency>,
     started: u64,
+    now: Duration,
     notes: Vec<Note>,
 }
 
@@ -177,8 +177,20 @@ impl Scheduler {
             nodes: HashMap::new(),
             ready: BTreeSet::new(),
             started: 0,
+            now: Duration::ZERO,
             notes: Vec::new(),
         }
+    }
+
+    pub const fn set_time(&mut self, now: Duration) {
+        self.now = now;
+    }
+
+    pub fn loaded(&mut self, worker: WorkerId, outside: Option<Load>) -> Vec<Action> {
+        if let Some(worker) = self.workers.get_mut(&worker) {
+            worker.outside = outside;
+        }
+        self.dispatch()
     }
 
     pub fn take_notes(&mut self) -> Vec<Note> {
@@ -215,6 +227,7 @@ impl Scheduler {
             Worker {
                 info,
                 cache_host,
+                outside: None,
                 running: BTreeMap::new(),
             },
         );

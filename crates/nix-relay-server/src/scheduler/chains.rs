@@ -47,7 +47,7 @@ impl Scheduler {
     ) -> Option<Duration> {
         let node = self.nodes.get_mut(drv)?;
         let before = node.chain;
-        let chain = before.max(node.time.saturating_add(behind));
+        let chain = before.max(node.estimate.time.saturating_add(behind));
         let priority = node.priority.max(priority);
         if (priority, chain) == (node.priority, before) {
             return None;
@@ -67,7 +67,7 @@ impl Scheduler {
             .nodes
             .iter_mut()
             .map(|(drv, node)| {
-                node.chain = node.time;
+                node.chain = node.estimate.time;
                 node.priority = node
                     .builds
                     .iter()

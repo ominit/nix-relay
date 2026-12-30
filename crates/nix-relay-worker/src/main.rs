@@ -22,6 +22,11 @@ struct Args {
     relay: String,
     #[arg(long)]
     gc_roots: Option<PathBuf>,
+    #[arg(
+        long,
+        help = "Fail when our evaluator or a download fails, instead of evaluating with Nix or building the path again"
+    )]
+    no_fallback: bool,
 }
 
 fn main() -> Result<()> {
@@ -47,6 +52,7 @@ async fn work() -> Result<()> {
     let name = hostname().wrap_err("reading the hostname")?;
     let settings = Settings {
         relay: args.relay,
+        fallback: !args.no_fallback,
         gc_roots: args
             .gc_roots
             .unwrap_or_else(|| PathBuf::from("/nix/var/nix/gcroots/nix-relay").join(&name)),

@@ -5,7 +5,7 @@ use std::{
 };
 
 use nix_relay_protocol::{
-    BuildId, BuildResult, ClientEvent, ClientMessage, DrvPath, Outcome, Priority, Usage,
+    BuildId, BuildResult, ClientEvent, ClientMessage, DrvPath, Load, Outcome, Priority, Usage,
     WorkerInfo, WorkerMessage,
 };
 use serde::Serialize;
@@ -32,7 +32,9 @@ pub struct Sent {
     pub builds: Vec<BuildId>,
     pub priority: Priority,
     pub time: Duration,
+    pub expected: Duration,
     pub millicores: Option<u64>,
+    pub outside: Option<Load>,
     pub chain: Duration,
     pub running: Vec<DrvPath>,
 }

@@ -8,7 +8,25 @@ fn add(runs: &mut Runs, name: &str, machine: &str, cpu: f64) {
         transfer: Duration::ZERO,
         build: Duration::from_secs(1),
         cpu: Some(Duration::from_secs_f64(cpu)),
+        slowed: None,
+        others_percent: None,
+        memory: None,
     });
+}
+
+#[test]
+fn runs_on_a_busy_machine_do_not_make_it_look_slow() {
+    let mut runs = Runs::new();
+    for name in ["a", "b", "c"] {
+        add(&mut runs, name, "m", 10.0);
+        add(&mut runs, name, "other", 10.0);
+        add(&mut runs, name, "m", 17.0);
+        let kept = runs.get_mut(name).unwrap();
+        for (run, others) in kept.iter_mut().zip([5, 5, 80]) {
+            run.others_percent = Some(others);
+        }
+    }
+    assert!((ratio(&runs, "m", "other") - 1.0).abs() < 1e-6);
 }
 
 fn ratio(runs: &Runs, machine: &str, other: &str) -> f64 {

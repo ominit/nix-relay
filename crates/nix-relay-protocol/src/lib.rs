@@ -203,6 +203,15 @@ pub enum WorkerMessage {
         share: ShareId,
         error: Option<String>,
     },
+    Load {
+        outside: Option<Load>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Load {
+    pub millicores: u64,
+    pub memory: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -322,6 +331,8 @@ pub struct Sampled {
     pub cpu_wait: Option<Duration>,
     pub memory_wait: Option<Duration>,
     pub io_wait: Option<Duration>,
+    pub slowed: Option<Duration>,
+    pub others_percent: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

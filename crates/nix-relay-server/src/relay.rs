@@ -4,7 +4,7 @@ use std::{
         Arc,
         atomic::{AtomicU64, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use nix_relay_protocol::{
@@ -90,6 +90,7 @@ pub struct Relay {
     events: mpsc::WeakSender<Event>,
     scheduler: Scheduler,
     measurements: Option<Measurements>,
+    started: Instant,
     workers: HashMap<WorkerId, Connected>,
     clients: HashMap<BuildId, Client>,
     pushes: Pushes,
@@ -108,6 +109,7 @@ impl Relay {
         Self {
             scheduler: Scheduler::new(cache_url.clone(), cache_host, history),
             measurements,
+            started: Instant::now(),
             cache_url,
             locates: Locates::new(ids.clone()),
             ids,
@@ -124,6 +126,7 @@ impl Relay {
             if let Some(measurements) = &mut self.measurements {
                 measurements.before(&event, now);
             }
+            self.scheduler.set_time(self.started.elapsed());
             let actions = self.handle(event).await;
             let notes = self.scheduler.take_notes();
             if let Some(measurements) = &mut self.measurements {
@@ -270,6 +273,7 @@ impl Relay {
             WorkerMessage::Locate { build, paths } => self.locate(id, build, paths),
             WorkerMessage::Have { query, paths } => self.locates.have(holder, query, paths),
             WorkerMessage::Shared { share, error } => self.locates.shared(holder, share, error),
+            WorkerMessage::Load { outside } => self.scheduler.loaded(id, outside),
         }
     }
 

@@ -121,7 +121,11 @@ fn a_heavy_build_starts_where_a_slot_frees_first() {
     let lights: Vec<String> = (0..100).map(|index| format!("light{index}")).collect();
     let mut runs: Vec<(&str, u64, u64)> =
         lights.iter().map(|name| (name.as_str(), 10, 10)).collect();
-    runs.extend([("heavy", 1000, 8000), ("tiny1", 10, 1), ("tiny2", 10, 1)]);
+    runs.extend([
+        ("heavy", 1000, 8000),
+        ("tiny1", 1000, 1),
+        ("tiny2", 1000, 1),
+    ]);
     let mut s = scheduler_with(history(&runs));
     let mut slots_full = sized("cache", 2, 8);
     slots_full.features.push("kvm".to_owned());

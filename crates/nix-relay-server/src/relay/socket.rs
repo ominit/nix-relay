@@ -51,7 +51,8 @@ pub async fn serve_worker(socket: WebSocket, events: mpsc::Sender<Event>, id: Wo
             | WorkerMessage::Imported { .. }
             | WorkerMessage::Locate { .. }
             | WorkerMessage::Have { .. }
-            | WorkerMessage::Shared { .. },
+            | WorkerMessage::Shared { .. }
+            | WorkerMessage::Load { .. },
         )
         | None => {
             tracing::warn!("worker connection closed before it registered");

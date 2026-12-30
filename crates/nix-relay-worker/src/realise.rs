@@ -216,6 +216,9 @@ impl Context {
         if !references.is_empty()
             && let Err(error) = nix::output(nix::substitute(self.extra_cache(), &references)).await
         {
+            if !self.fallback {
+                return Err(error.wrap_err(format!("fetching the inputs of {drv}")));
+            }
             tracing::warn!(%drv, "building the inputs too, because fetching them failed: {error:#}");
             return Ok(None);
         }
@@ -237,7 +240,9 @@ impl Context {
         let mut command = self.nix_build(target, "1");
         command.arg("--print-build-logs");
         if let Some(Target { resolved, floating }) = resolved {
-            command.arg("--fallback");
+            if self.fallback {
+                command.arg("--fallback");
+            }
             if !resolved.impure && !floating.is_empty() {
                 if let Some(built) = self.substitute_floating(target, floating).await? {
                     return Ok(built);
@@ -246,7 +251,7 @@ impl Context {
             }
         }
         let name = drv.to_owned();
-        let sampler = Sampler::start(target);
+        let sampler = Sampler::start(target, self.ledger.clone());
         let stdout = nix::run(command, &self.out, move |line| {
             Some(WorkerMessage::BuildLog {
                 drv: name.clone(),
@@ -267,6 +272,9 @@ impl Context {
         }
         match nix::output(self.nix_build(drv, "0")).await {
             Ok(stdout) => Built::parse(stdout.as_bytes()).map(Some),
+            Err(error) if !self.fallback => {
+                Err(error.wrap_err(format!("fetching the outputs of {drv}")))
+            }
             Err(error) => {
                 tracing::warn!(%drv, "building it, because fetching its outputs failed: {error:#}");
                 daemon::forget_collected(drv, outputs).await?;

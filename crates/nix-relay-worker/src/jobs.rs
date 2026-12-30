@@ -2,7 +2,7 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet},
     process::Stdio,
     sync::{
-        Mutex,
+        Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
 };
@@ -19,6 +19,7 @@ use tokio::{
 use crate::{
     daemon,
     evaluator::Language,
+    load::Ledger,
     nix::{self, Outbox},
     plan::Planner,
     roots::Roots,
@@ -45,6 +46,8 @@ pub struct Context {
     pub needs: Mutex<HashMap<NeedId, oneshot::Sender<BTreeMap<String, StorePath>>>>,
     pub next_need: AtomicU64,
     pub stops: Mutex<HashMap<DrvPath, oneshot::Sender<()>>>,
+    pub ledger: Arc<Ledger>,
+    pub fallback: bool,
 }
 
 struct PendingPush<'a> {
