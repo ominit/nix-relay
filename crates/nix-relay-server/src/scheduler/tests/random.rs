@@ -100,9 +100,8 @@ impl World {
                     self.plans.push((worker, build, drv));
                 }
                 Action::Worker(worker, RelayMessage::Build { job }) => {
-                    if !self.running.contains(&(worker, job.drv.clone())) {
-                        self.running.push((worker, job.drv));
-                    }
+                    assert!(self.running.iter().all(|(_, drv)| *drv != job.drv));
+                    self.running.push((worker, job.drv));
                 }
                 Action::Client(build, ClientEvent::Finished { .. }) => {
                     self.unfinished.remove(&build);

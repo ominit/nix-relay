@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use nix_relay_protocol::{DrvPath, PlannedDerivation, Priority, WorkerInfo};
+use nix_relay_protocol::{DrvPath, Job, PlannedDerivation, Priority, WorkerInfo};
 
 use super::{Node, NodeState, Scheduler, WorkerId};
 use crate::measurements::{Note, Sent};
@@ -11,11 +11,15 @@ const MOST_CORES: usize = 1 << 16;
 pub struct Worker {
     pub info: WorkerInfo,
     pub cache_host: bool,
-    pub running: BTreeMap<DrvPath, Share>,
+    pub running: BTreeMap<DrvPath, Running>,
 }
 
-#[derive(Clone, Copy)]
-pub struct Share {
+pub struct Running {
+    pub job: Job,
+    share: Share,
+}
+
+struct Share {
     millicores: u64,
     priority: Priority,
 }
@@ -49,7 +53,8 @@ impl Worker {
     }
 
     fn load(&self, counts: impl Fn(&Share) -> bool) -> u64 {
-        let counted = self.running.values().filter(|share| counts(share));
+        let shares = self.running.values().map(|running| &running.share);
+        let counted = shares.filter(|share| counts(share));
         counted.map(|share| share.millicores).sum()
     }
 
@@ -98,9 +103,9 @@ impl Scheduler {
 
     pub(super) fn update_shares(&mut self) {
         for worker in self.workers.values_mut() {
-            for (drv, share) in &mut worker.running {
+            for (drv, running) in &mut worker.running {
                 let node = self.nodes.get(drv);
-                share.priority = node.map_or(Priority::Background, |node| node.priority);
+                running.share.priority = node.map_or(Priority::Background, |node| node.priority);
             }
         }
     }
@@ -129,13 +134,13 @@ impl Scheduler {
             .map(|(id, ..)| id)
     }
 
-    pub(super) fn occupy(&mut self, worker: WorkerId, drv: &str) {
-        if let Some(node) = self.nodes.get_mut(drv)
+    pub(super) fn occupy(&mut self, worker: WorkerId, job: Job) {
+        if let Some(node) = self.nodes.get_mut(&job.drv)
             && let Some(w) = self.workers.get_mut(&worker)
         {
             node.state = NodeState::Running(worker);
             let sent = Sent {
-                drv: drv.to_owned(),
+                drv: job.drv.clone(),
                 builds: node.builds.iter().copied().collect(),
                 priority: node.priority,
                 time: node.time,
@@ -144,7 +149,8 @@ impl Scheduler {
                 running: w.running.keys().cloned().collect(),
             };
             self.notes.push(Note::Sent(worker, sent));
-            w.running.insert(drv.to_owned(), w.share(node));
+            let share = w.share(node);
+            w.running.insert(job.drv.clone(), Running { job, share });
         }
     }
 }

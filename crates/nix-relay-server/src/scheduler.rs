@@ -5,7 +5,7 @@ use std::{
 };
 
 use nix_relay_protocol::{
-    BuildId, BuildRequest, BuildResult, ClientEvent, DrvPath, EvalResult, Outcome, Plan,
+    BuildId, BuildRequest, BuildResult, ClientEvent, DrvPath, EvalResult, Job, Outcome, Plan,
     PlannedDerivation, PlannedOutput, Priority, Realised, RelayMessage, StorePath, WorkerInfo,
     store_path_name,
 };
@@ -93,6 +93,18 @@ impl Node {
 
     fn urgency(&self) -> Urgency {
         (Reverse((self.priority, self.chain)), self.spec.drv.clone())
+    }
+
+    fn job(&self) -> Job {
+        Job {
+            drv: self.spec.drv.clone(),
+            outputs: self.spec.outputs.clone(),
+            fetch: self.resolved.fetch(),
+            resolve: self
+                .spec
+                .resolve
+                .then(|| self.resolved.all(&self.spec.known)),
+        }
     }
 
     fn paths(&self) -> impl Iterator<Item = &StorePath> {

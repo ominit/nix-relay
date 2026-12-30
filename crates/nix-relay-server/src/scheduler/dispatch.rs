@@ -1,8 +1,9 @@
 use std::collections::BTreeMap;
 
-use nix_relay_protocol::{BuildId, ClientEvent, Job, RelayMessage};
+use nix_relay_protocol::{ClientEvent, RelayMessage};
 
-use super::{Action, ExpansionState, Phase, Scheduler};
+use super::{Action, ExpansionState, NodeState, Phase, Scheduler, WorkerId};
+use crate::measurements::Note;
 
 impl Scheduler {
     pub(super) fn dispatch(&mut self) -> Vec<Action> {
@@ -57,6 +58,7 @@ impl Scheduler {
     }
 
     fn dispatch_jobs(&mut self, actions: &mut Vec<Action>) {
+        self.rejoin_running(actions);
         if !self.has_free_slot() {
             return;
         }
@@ -80,32 +82,48 @@ impl Scheduler {
                 continue;
             };
             started.push(urgency.clone());
-            let job = Job {
-                drv: drv.clone(),
-                outputs: node.spec.outputs.clone(),
-                fetch: node.resolved.fetch(),
-                resolve: node
-                    .spec
-                    .resolve
-                    .then(|| node.resolved.all(&node.spec.known)),
-            };
-            let builds: Vec<BuildId> = node.builds.iter().copied().collect();
-            let name = self.worker_name(worker);
-            self.occupy(worker, drv);
+            let job = node.job();
+            self.occupy(worker, job.clone());
             actions.push(Action::Worker(worker, RelayMessage::Build { job }));
-            for build in builds {
-                actions.push(Action::Client(
-                    build,
-                    ClientEvent::Started {
-                        drv: drv.clone(),
-                        worker: name.clone(),
-                    },
-                ));
-            }
+            self.announce(worker, drv, actions);
         }
         for urgency in &started {
             ready.remove(urgency);
         }
         self.ready = ready;
+    }
+
+    fn rejoin_running(&mut self, actions: &mut Vec<Action>) {
+        let mut rejoined = Vec::new();
+        for (&id, worker) in &self.workers {
+            for (drv, running) in &worker.running {
+                if let Some(node) = self.nodes.get_mut(drv)
+                    && node.state == NodeState::Ready
+                    && node.job() == running.job
+                {
+                    node.state = NodeState::Running(id);
+                    self.ready.remove(&node.urgency());
+                    self.notes.push(Note::Dropped(drv.clone()));
+                    rejoined.push((id, drv.clone()));
+                }
+            }
+        }
+        for (worker, drv) in rejoined {
+            self.announce(worker, &drv, actions);
+        }
+    }
+
+    fn announce(&self, worker: WorkerId, drv: &str, actions: &mut Vec<Action>) {
+        let name = self.worker_name(worker);
+        let builds = self.nodes.get(drv).map(|node| &node.builds);
+        actions.extend(builds.into_iter().flatten().map(|&build| {
+            Action::Client(
+                build,
+                ClientEvent::Started {
+                    drv: drv.to_owned(),
+                    worker: name.clone(),
+                },
+            )
+        }));
     }
 }

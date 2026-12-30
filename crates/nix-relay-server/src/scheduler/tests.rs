@@ -1,4 +1,4 @@
-use nix_relay_protocol::{InputOutputs, Job, Usage};
+use nix_relay_protocol::{InputOutputs, Usage};
 
 use super::*;
 
@@ -733,20 +733,49 @@ fn a_build_joining_late_protects_what_the_shared_nodes_already_use() {
 }
 
 #[test]
-fn a_cancelled_job_cannot_answer_for_the_one_that_replaced_it() {
+fn a_step_still_running_for_a_cancelled_build_is_not_sent_again() {
     let mut s = scheduler();
     s.add_worker(1, info("cache", 1));
     s.add_worker(2, info("w2", 1));
     let w = evaluating(&mut s, 1);
-    let plan = || plan_of("a", None, vec![floating("a", &[])]);
+    let plan = || planned(vec![drv("a", &[]), drv("b", &["a"])]);
     let actions = s.evaluated(w, 1, plan());
-    let [(first, _)] = jobs(&actions)[..] else {
+    let [(worker, _)] = jobs(&actions)[..] else {
         panic!("one job should start: {actions:?}");
     };
     s.client_gone(1);
 
     let w = evaluating(&mut s, 2);
     let actions = s.evaluated(w, 2, plan());
+    assert_eq!(jobs(&actions), []);
+    let started = ClientEvent::Started {
+        drv: path("a"),
+        worker: s.worker_name(worker),
+    };
+    assert!(actions.contains(&Action::Client(2, started)));
+    let actions = s.built(worker, &path("a"), succeeded("a"));
+    assert_eq!(jobs(&actions)[0].1, path("b"));
+}
+
+#[test]
+fn a_cancelled_job_cannot_answer_for_one_with_other_inputs() {
+    let mut s = scheduler();
+    s.add_worker(1, info("cache", 1));
+    s.add_worker(2, info("w2", 1));
+    let w = evaluating(&mut s, 1);
+    let plan = |input| {
+        let mut a = floating("a", &[]);
+        a.known = vec![realised("input", input)];
+        plan_of("a", None, vec![a])
+    };
+    let actions = s.evaluated(w, 1, plan("/nix/store/old"));
+    let [(first, _)] = jobs(&actions)[..] else {
+        panic!("one job should start: {actions:?}");
+    };
+    s.client_gone(1);
+
+    let w = evaluating(&mut s, 2);
+    let actions = s.evaluated(w, 2, plan("/nix/store/new"));
     let [(second, _)] = jobs(&actions)[..] else {
         panic!("one job should start: {actions:?}");
     };
