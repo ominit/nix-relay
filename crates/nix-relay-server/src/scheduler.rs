@@ -153,6 +153,7 @@ pub struct Scheduler {
     expansions: BTreeMap<(BuildId, DrvPath), Expansion>,
     nodes: HashMap<DrvPath, Node>,
     ready: BTreeSet<Urgency>,
+    started: u64,
     notes: Vec<Note>,
 }
 
@@ -168,6 +169,7 @@ impl Scheduler {
             expansions: BTreeMap::new(),
             nodes: HashMap::new(),
             ready: BTreeSet::new(),
+            started: 0,
             notes: Vec::new(),
         }
     }
@@ -514,6 +516,13 @@ impl Scheduler {
         }
         actions.extend(self.dispatch());
         actions
+    }
+
+    pub fn stopped(&mut self, worker: WorkerId, drv: &str) -> Vec<Action> {
+        if let Some(w) = self.workers.get_mut(&worker) {
+            w.running.remove(drv);
+        }
+        self.dispatch()
     }
 
     fn merge(

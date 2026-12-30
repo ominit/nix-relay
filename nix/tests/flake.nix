@@ -67,6 +67,8 @@
           ''
         ];
       });
+    endless = mk "endless" [] (awayOnly // {args = ["-c" "echo started; exec /coreutils/bin/sleep 86421"];});
+    waiting = mk "waiting" [] awayOnly;
     rev = mk "rev" [] {args = ["-c" "echo ${self.dirtyRev or self.rev or "none"} > $out"];};
     fetched = mk "fetched" [
       "${builtins.fetchGit {
@@ -76,7 +78,7 @@
     ] {};
   in {
     packages.${system} = {
-      inherit top broken busy gated multi rev caTop awayTop dynamic flakyTop cutoffTop impure fetched;
+      inherit top broken busy endless waiting gated multi rev caTop awayTop dynamic flakyTop cutoffTop impure fetched;
       default = top;
     };
   };

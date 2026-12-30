@@ -65,6 +65,7 @@ pub async fn run(settings: &Settings) -> Result<()> {
                 | RelayMessage::Plan { .. }
                 | RelayMessage::UploadDone { .. }
                 | RelayMessage::Build { .. }
+                | RelayMessage::Stop { .. }
                 | RelayMessage::Protect { .. }
                 | RelayMessage::Release { .. }
                 | RelayMessage::Import { .. }
@@ -100,6 +101,7 @@ pub async fn run(settings: &Settings) -> Result<()> {
         pushes: Mutex::new(HashMap::new()),
         next_push: AtomicU64::new(0),
         locates: Mutex::new(HashMap::new()),
+        stops: Mutex::new(HashMap::new()),
     });
 
     let writer = tokio::spawn(async move {
@@ -213,14 +215,21 @@ pub async fn run(settings: &Settings) -> Result<()> {
                         }
                         RelayMessage::Build { job } => {
                             tracing::info!(drv = %job.drv, "building");
+                            let stopped = ctx.stoppable(&job.drv);
                             let ctx = ctx.clone();
                             tasks.spawn(async move {
                                 let drv = job.drv.clone();
-                                let result = ctx.build(job).await;
-                                tracing::info!(%drv, ?result, "built");
-                                let _ = ctx.out.send(WorkerMessage::Built { drv, result }).await;
+                                let message = if let Some(result) = ctx.build(job, stopped).await {
+                                    tracing::info!(%drv, ?result, "built");
+                                    WorkerMessage::Built { drv, result }
+                                } else {
+                                    tracing::info!(%drv, "stopped");
+                                    WorkerMessage::Stopped { drv }
+                                };
+                                let _ = ctx.out.send(message).await;
                             });
                         }
+                        RelayMessage::Stop { drv } => ctx.stop(&drv),
                     }
                 }
                 Ok(Some(Ok(Message::Binary(frame)))) => {

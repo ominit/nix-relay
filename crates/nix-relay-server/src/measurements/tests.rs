@@ -181,19 +181,22 @@ fn finished_builds_are_saved_with_their_phases() {
 }
 
 #[test]
-fn a_step_sent_again_while_it_runs_is_saved_as_replaced() {
+fn a_stopped_step_is_saved_as_stopped() {
     let dir = tempfile::tempdir().unwrap();
     let mut measurements = Measurements::open(dir.path(), 5).unwrap();
     join(&mut measurements);
     measurements.after(vec![sent()], &[], 10);
-    measurements.after(vec![sent()], &[], 20);
+    let stopped = Event::Worker {
+        id: 1,
+        message: WorkerMessage::Stopped {
+            drv: DRV.to_owned(),
+        },
+    };
+    measurements.before(&stopped, 20);
     let saved = saved(dir.path(), 1);
-    assert_eq!(saved[0]["outcome"], "replaced");
-    assert_eq!(
-        (&saved[0]["sent"], &saved[0]["finished"]),
-        (&json!(10), &json!(20))
-    );
-    assert_eq!(measurements.running.len(), 1);
+    assert_eq!(saved[0]["outcome"], "stopped");
+    assert_eq!(saved[0]["finished"], 20);
+    assert!(measurements.running.is_empty());
 }
 
 #[test]

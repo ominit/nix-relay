@@ -9,8 +9,8 @@ use std::{
 
 use color_eyre::eyre::{Result, WrapErr, bail};
 use nix_relay_protocol::{
-    BuildId, BuildRequest, EvalResult, Plan, PushId, Realised, StorePath, UploadId, WorkerMessage,
-    nix_string,
+    BuildId, BuildRequest, DrvPath, EvalResult, Plan, PushId, Realised, StorePath, UploadId,
+    WorkerMessage, nix_string,
 };
 use serde_json::{Map, Value, json};
 use tokio::{
@@ -41,6 +41,7 @@ pub struct Context {
     pub pushes: Mutex<HashMap<PushId, mpsc::Sender<PushReply>>>,
     pub next_push: AtomicU64,
     pub locates: Mutex<HashMap<BuildId, oneshot::Sender<Vec<StorePath>>>>,
+    pub stops: Mutex<HashMap<DrvPath, oneshot::Sender<()>>>,
 }
 
 struct Locate<'a> {

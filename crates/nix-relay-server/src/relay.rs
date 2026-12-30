@@ -255,6 +255,7 @@ impl Relay {
             }
             WorkerMessage::BuildLog { drv, line } => self.scheduler.build_log(&drv, &line),
             WorkerMessage::Built { drv, result } => self.scheduler.built(id, &drv, result),
+            WorkerMessage::Stopped { drv } => self.scheduler.stopped(id, &drv),
             WorkerMessage::Push {
                 push,
                 paths,

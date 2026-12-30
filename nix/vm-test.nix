@@ -273,6 +273,18 @@
             assert abs(step["millicores"] - 1000 * cpu / seconds(usage["build"])) <= 1
             assert seconds(step["time"]) > seconds(usage["fetch"]) + seconds(usage["push"])
 
+        with subtest("a cancelled step runs on until another one needs its slot"):
+            assert builder.succeed("nix config show max-jobs").strip() == "1"
+            client.succeed("systemd-run --unit endless --working-directory /root/proj -E HOME=/root -E PATH=$PATH sh -c 'nixr build .#endless > /tmp/endless.log 2>&1'")
+            client.wait_until_succeeds("grep -q started /tmp/endless.log")
+            client.succeed("systemctl stop endless")
+            cachehost.wait_until_succeeds("tail -n 1 /var/lib/nix-relay/measurements.jsonl | grep -q cancelled")
+            builder.succeed("sleep 3; pgrep -f 'sleep 8642[1]'")
+            client.succeed("cd /root/proj && rm -f result && timeout 60 nixr build .#waiting 2>&1")
+            builder.wait_until_fails("pgrep -f 'sleep 8642[1]'")
+            steps = {step["key"]: step["outcome"] for step in measured_steps()}
+            assert steps["endless"] == "stopped" and steps["waiting"] == "succeeded", steps
+
         with subtest("a flake that fetches a git repository evaluates on the worker"):
             client.succeed(
                 "git init -q /srv/dep && echo dep > /srv/dep/file",

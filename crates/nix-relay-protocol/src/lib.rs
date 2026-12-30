@@ -166,6 +166,9 @@ pub enum WorkerMessage {
         drv: DrvPath,
         result: BuildResult,
     },
+    Stopped {
+        drv: DrvPath,
+    },
     Push {
         push: PushId,
         paths: Vec<StorePath>,
@@ -217,6 +220,9 @@ pub enum RelayMessage {
     },
     Build {
         job: Job,
+    },
+    Stop {
+        drv: DrvPath,
     },
     Protect {
         build: BuildId,

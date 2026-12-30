@@ -7,7 +7,7 @@ use std::{
 use color_eyre::eyre::{Result, WrapErr};
 use nix_relay_protocol::{BuildResult, Job, Realised, Sampled, StorePath, Usage, WorkerMessage};
 use serde::Deserialize;
-use tokio::process::Command;
+use tokio::{process::Command, sync::oneshot};
 
 use crate::{
     daemon,
@@ -73,13 +73,39 @@ impl Built {
     }
 }
 
+struct Made {
+    built: Built,
+    target: Option<Target>,
+    fetch: Duration,
+    build: Duration,
+}
+
 struct Target {
     resolved: Resolved,
     floating: Vec<String>,
 }
 
 impl Context {
-    pub async fn build(&self, job: Job) -> BuildResult {
+    pub fn stoppable(&self, drv: &str) -> oneshot::Receiver<()> {
+        let (stop, stopped) = oneshot::channel();
+        if let Ok(mut stops) = self.stops.lock() {
+            stops.insert(drv.to_owned(), stop);
+        }
+        stopped
+    }
+
+    pub fn stop(&self, drv: &str) {
+        let stop = self
+            .stops
+            .lock()
+            .ok()
+            .and_then(|mut stops| stops.remove(drv));
+        if let Some(stop) = stop {
+            let _ = stop.send(());
+        }
+    }
+
+    pub async fn build(&self, job: Job, stopped: oneshot::Receiver<()>) -> Option<BuildResult> {
         let key = Roots::job_key(&job.drv);
         self.roots.protect(
             &key,
@@ -88,17 +114,27 @@ impl Context {
                 .chain(job.outputs.values())
                 .chain(job.resolve.iter().flatten().map(|realised| &realised.path)),
         );
-        let result = self
-            .realise(&key, &job)
-            .await
-            .unwrap_or_else(|error| BuildResult::Failed {
-                error: format!("{error:#}"),
-            });
+        let made = tokio::select! {
+            made = self.make(&key, &job) => Some(made),
+            Ok(()) = stopped => None,
+        };
+        let result = match made {
+            Some(Ok(made)) => Some(self.share_outputs(&key, &job, made).await),
+            Some(Err(error)) => Some(Err(error)),
+            None => None,
+        };
         self.roots.release(&key);
-        result
+        if let Ok(mut stops) = self.stops.lock() {
+            stops.remove(&job.drv);
+        }
+        result.map(|result| {
+            result.unwrap_or_else(|error| BuildResult::Failed {
+                error: format!("{error:#}"),
+            })
+        })
     }
 
-    async fn realise(&self, key: &str, job: &Job) -> Result<BuildResult> {
+    async fn make(&self, key: &str, job: &Job) -> Result<Made> {
         let started = Instant::now();
         if !self.cache_host {
             let mut command = nix::command("nix");
@@ -118,14 +154,28 @@ impl Context {
                 .wrap_err("fetching the derivation and its inputs from the cache")?;
         }
 
-        let resolved = match &job.resolve {
+        let target = match &job.resolve {
             Some(realised) => self.resolve(key, &job.drv, realised).await?,
             None => None,
         };
         let build_started = Instant::now();
         let fetch = build_started.duration_since(started);
-        let mut built = self.run_build(&job.drv, resolved.as_ref()).await?;
-        let build = build_started.elapsed();
+        let built = self.run_build(&job.drv, target.as_ref()).await?;
+        Ok(Made {
+            built,
+            target,
+            fetch,
+            build: build_started.elapsed(),
+        })
+    }
+
+    async fn share_outputs(&self, key: &str, job: &Job, made: Made) -> Result<BuildResult> {
+        let Made {
+            mut built,
+            target,
+            fetch,
+            build,
+        } = made;
         self.roots.protect(key, built.outputs.values());
         if job.resolve.is_none() {
             built.outputs = job.outputs.clone();
@@ -137,7 +187,7 @@ impl Context {
             Duration::ZERO
         } else {
             let push_started = Instant::now();
-            let realised = match resolved {
+            let realised = match target {
                 Some(Target { resolved, .. }) if !resolved.impure => built
                     .outputs
                     .iter()

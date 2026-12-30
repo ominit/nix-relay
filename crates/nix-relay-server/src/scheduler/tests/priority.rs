@@ -207,18 +207,14 @@ fn on_demand_cpu_keeps_background_steps_waiting() {
 }
 
 #[test]
-fn an_abandoned_step_does_not_keep_on_demand_steps_waiting() {
-    for still_wanted in [false, true] {
-        let mut s = scheduler_knowing_lights(&[]);
-        s.add_worker(1, wide_info("cache"));
-        evaluate(&mut s, 1, Priority::OnDemand, vec![drv("heavy1", &[])]);
-        if still_wanted {
-            evaluate(&mut s, 2, Priority::Background, vec![drv("heavy1", &[])]);
-        }
-        s.client_gone(1);
-        let started = evaluate(&mut s, 3, Priority::OnDemand, vec![drv("heavy2", &[])]);
-        assert_eq!(jobs(&started), [(1, path("heavy2"))]);
-    }
+fn a_step_only_background_builds_still_want_does_not_keep_on_demand_ones_waiting() {
+    let mut s = scheduler_knowing_lights(&[]);
+    s.add_worker(1, wide_info("cache"));
+    evaluate(&mut s, 1, Priority::OnDemand, vec![drv("heavy1", &[])]);
+    evaluate(&mut s, 2, Priority::Background, vec![drv("heavy1", &[])]);
+    s.client_gone(1);
+    let started = evaluate(&mut s, 3, Priority::OnDemand, vec![drv("heavy2", &[])]);
+    assert_eq!(jobs(&started), [(1, path("heavy2"))]);
 }
 
 #[test]

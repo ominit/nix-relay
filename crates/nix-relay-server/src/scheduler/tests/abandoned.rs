@@ -1,0 +1,159 @@
+use super::*;
+
+fn start(s: &mut Scheduler, build: BuildId, names: &[&str]) -> Vec<Action> {
+    let w = evaluating(s, build);
+    let derivations = names.iter().map(|name| drv(name, &[])).collect();
+    s.evaluated(w, build, planned(derivations))
+}
+
+fn stops(actions: &[Action]) -> Vec<(WorkerId, DrvPath)> {
+    actions
+        .iter()
+        .filter_map(|action| match action {
+            Action::Worker(worker, RelayMessage::Stop { drv }) => Some((*worker, drv.clone())),
+            Action::Worker(..) | Action::Client(..) => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_cancelled_step_keeps_running_while_there_is_room() {
+    let mut s = scheduler();
+    s.add_worker(1, info("cache", 2));
+    start(&mut s, 1, &["a"]);
+    assert_eq!(s.client_gone(1).len(), 1);
+    let actions = start(&mut s, 2, &["b"]);
+    assert_eq!(stops(&actions), []);
+    assert_eq!(jobs(&actions), [(1, path("b"))]);
+}
+
+#[test]
+fn a_cancelled_step_that_has_not_started_never_does() {
+    let mut s = scheduler();
+    s.add_worker(1, info("cache", 1));
+    start(&mut s, 1, &["a", "b"]);
+    s.client_gone(1);
+    let actions = s.built(1, &path("a"), succeeded("a"));
+    assert_eq!(actions, []);
+}
+
+#[test]
+fn the_newest_cancelled_step_makes_room_for_one_that_waits() {
+    let mut s = scheduler();
+    s.add_worker(1, info("cache", 3));
+    start(&mut s, 1, &["wanted"]);
+    start(&mut s, 2, &["old"]);
+    start(&mut s, 3, &["new"]);
+    s.client_gone(2);
+    s.client_gone(3);
+
+    let actions = start(&mut s, 4, &["next"]);
+    assert_eq!(stops(&actions), [(1, path("new"))]);
+    assert_eq!(jobs(&actions), []);
+    let actions = s.stopped(1, &path("new"));
+    assert_eq!(stops(&actions), []);
+    assert_eq!(jobs(&actions), [(1, path("next"))]);
+
+    assert_eq!(stops(&start(&mut s, 5, &["later"])), [(1, path("old"))]);
+    let actions = s.built(1, &path("old"), succeeded("old"));
+    assert_eq!(jobs(&actions), [(1, path("later"))]);
+    assert_eq!(stops(&start(&mut s, 6, &["last"])), []);
+}
+
+#[test]
+fn cancelling_a_build_makes_room_for_what_already_waits() {
+    let mut s = scheduler();
+    s.add_worker(1, info("cache", 1));
+    start(&mut s, 1, &["a"]);
+    start(&mut s, 2, &["b"]);
+    assert_eq!(stops(&s.client_gone(1)), [(1, path("a"))]);
+    assert_eq!(jobs(&s.stopped(1, &path("a"))), [(1, path("b"))]);
+}
+
+#[test]
+fn a_step_another_build_wants_is_not_stopped() {
+    let mut s = scheduler();
+    s.add_worker(1, info("cache", 1));
+    start(&mut s, 1, &["a"]);
+    start(&mut s, 2, &["a"]);
+    start(&mut s, 3, &["b"]);
+    assert_eq!(stops(&s.client_gone(1)), []);
+}
+
+#[test]
+fn a_heavy_step_only_stops_the_ones_whose_cpu_it_needs() {
+    let mut s = scheduler_with(history(&[
+        ("heavy1", 100, 800),
+        ("heavy2", 100, 800),
+        ("light", 10, 5),
+    ]));
+    s.add_worker(1, info("cache", 8));
+    start(&mut s, 1, &["heavy1", "light"]);
+    s.client_gone(1);
+    let actions = start(&mut s, 2, &["heavy2"]);
+    assert_eq!(stops(&actions), [(1, path("heavy1"))]);
+    let actions = s.stopped(1, &path("heavy1"));
+    assert_eq!(jobs(&actions), [(1, path("heavy2"))]);
+}
+
+#[test]
+fn a_step_wanted_again_while_it_is_being_stopped_starts_again() {
+    let mut s = scheduler();
+    s.add_worker(1, info("cache", 1));
+    start(&mut s, 1, &["a"]);
+    s.client_gone(1);
+    start(&mut s, 2, &["b"]);
+    let actions = start(&mut s, 3, &["a"]);
+    assert_eq!((stops(&actions), jobs(&actions)), (vec![], vec![]));
+    let mut started = jobs(&s.stopped(1, &path("a")));
+    let (_, first) = started.pop().unwrap();
+    started.extend(jobs(&s.built(1, &first, succeeded("x"))));
+    let mut both = vec![first, started.pop().unwrap().1];
+    both.sort();
+    assert_eq!(both, ["a", "b"].map(path));
+}
+
+#[test]
+fn a_cancelled_job_is_stopped_before_the_same_step_runs_with_other_inputs() {
+    let mut s = scheduler();
+    s.add_worker(1, info("cache", 4));
+    let plan = |input| {
+        let mut a = floating("a", &[]);
+        a.known = vec![realised("input", input)];
+        plan_of("a", None, vec![a])
+    };
+    let w = evaluating(&mut s, 1);
+    s.evaluated(w, 1, plan("/nix/store/old"));
+    s.client_gone(1);
+    let w = evaluating(&mut s, 2);
+    let actions = s.evaluated(w, 2, plan("/nix/store/new"));
+    assert_eq!(stops(&actions), [(1, path("a"))]);
+    assert_eq!(jobs(&actions), []);
+    let actions = s.stopped(1, &path("a"));
+    assert_eq!(jobs(&actions), [(1, path("a"))]);
+}
+
+#[test]
+fn a_running_step_whose_inputs_are_planned_again_is_not_stopped() {
+    let mut s = scheduler();
+    s.add_worker(1, info("cache", 1));
+    let plan = || {
+        let mut maker = dynamic("top", "maker");
+        maker.known = vec![realised("maker", &path("made"))];
+        plan_of("top", None, vec![maker])
+    };
+    let made = || plan_of("made", Some("/nix/store/made"), Vec::new());
+    let w = evaluating(&mut s, 1);
+    s.evaluated(w, 1, plan());
+    let actions = s.planned(w, 1, path("made"), made());
+    assert_eq!(jobs(&actions), [(1, path("top"))]);
+    s.client_gone(1);
+
+    let w = evaluating(&mut s, 2);
+    s.evaluated(w, 2, plan());
+    assert_eq!(stops(&start(&mut s, 3, &["b"])), []);
+    let actions = s.planned(w, 2, path("made"), made());
+    assert_eq!((stops(&actions), jobs(&actions)), (vec![], vec![]));
+    let actions = s.built(1, &path("top"), built_at("/nix/store/top"));
+    assert!(finished(&actions, 2).is_some());
+}

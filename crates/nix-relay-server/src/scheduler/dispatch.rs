@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use nix_relay_protocol::{ClientEvent, RelayMessage};
 
-use super::{Action, ExpansionState, NodeState, Phase, Scheduler, WorkerId};
+use super::{Action, ExpansionState, NodeState, Phase, Scheduler, WorkerId, workers::Standing};
 use crate::measurements::Note;
 
 impl Scheduler {
@@ -59,15 +59,12 @@ impl Scheduler {
 
     fn dispatch_jobs(&mut self, actions: &mut Vec<Action>) {
         self.rejoin_running(actions);
-        if !self.has_free_slot() {
-            return;
-        }
-        self.update_shares();
+        self.update_running();
         let mut ready = std::mem::take(&mut self.ready);
         let mut held = BTreeMap::new();
         let mut started = Vec::new();
         for urgency in &ready {
-            if !self.has_free_slot() {
+            if !self.has_free_slot() && !self.has_abandoned_step() {
                 break;
             }
             let (_, drv) = urgency;
@@ -75,6 +72,13 @@ impl Scheduler {
                 continue;
             };
             let Some(worker) = self.pick_worker(node, &held) else {
+                if let Some((worker, stopped)) = self.make_room(drv, &held) {
+                    let stop = |drv| Action::Worker(worker, RelayMessage::Stop { drv });
+                    actions.extend(stopped.into_iter().map(stop));
+                }
+                let Some(node) = self.nodes.get(drv) else {
+                    continue;
+                };
                 for (id, worker) in self.builders(node) {
                     let kept: &mut u64 = held.entry(id).or_default();
                     *kept = worker.kept_for(node).max(*kept);
@@ -99,6 +103,7 @@ impl Scheduler {
             for (drv, running) in &worker.running {
                 if let Some(node) = self.nodes.get_mut(drv)
                     && node.state == NodeState::Ready
+                    && running.standing != Standing::Stopping
                     && node.job() == running.job
                 {
                     node.state = NodeState::Running(id);

@@ -20,6 +20,7 @@ struct World {
     evals: Vec<(WorkerId, BuildId)>,
     plans: Vec<(WorkerId, BuildId, DrvPath)>,
     running: Vec<(WorkerId, DrvPath)>,
+    stopping: Vec<(WorkerId, DrvPath)>,
     unfinished: BTreeSet<BuildId>,
     clients: Vec<BuildId>,
     next: u64,
@@ -71,6 +72,7 @@ impl World {
             evals: Vec::new(),
             plans: Vec::new(),
             running: Vec::new(),
+            stopping: Vec::new(),
             unfinished: BTreeSet::new(),
             clients: Vec::new(),
             next: 1,
@@ -101,7 +103,17 @@ impl World {
                 }
                 Action::Worker(worker, RelayMessage::Build { job }) => {
                     assert!(self.running.iter().all(|(_, drv)| *drv != job.drv));
+                    assert!(!self.stopping.contains(&(worker, job.drv.clone())));
                     self.running.push((worker, job.drv));
+                }
+                Action::Worker(worker, RelayMessage::Stop { drv }) => {
+                    let wanted = self.s.nodes.get(&drv).map(|node| node.state);
+                    assert_ne!(wanted, Some(NodeState::Running(worker)));
+                    let step = (worker, drv);
+                    let count = self.running.len();
+                    self.running.retain(|running| *running != step);
+                    assert_eq!(self.running.len() + 1, count);
+                    self.stopping.push(step);
                 }
                 Action::Client(build, ClientEvent::Finished { .. }) => {
                     self.unfinished.remove(&build);
@@ -151,6 +163,7 @@ impl World {
             self.evals.retain(|&(worker, _)| worker != id);
             self.plans.retain(|&(worker, ..)| worker != id);
             self.running.retain(|&(worker, _)| worker != id);
+            self.stopping.retain(|&(worker, _)| worker != id);
             let actions = self.s.remove_worker(id);
             self.apply(actions);
         }
@@ -168,7 +181,7 @@ impl World {
     fn answer(&mut self, may_fail: bool) {
         let fails = may_fail && self.random.below(20) == 0;
         let error = "broken".to_owned();
-        let actions = match self.random.below(6) {
+        let actions = match self.random.below(7) {
             0 => self.pick(|world| &mut world.evals).map(|(worker, build)| {
                 let root = path(&format!("s{}", self.random.below(STEPS)));
                 let result = if fails {
@@ -188,6 +201,13 @@ impl World {
                     };
                     self.s.planned(worker, build, drv, result)
                 }),
+            2 => self.pick(|world| &mut world.stopping).map(|(worker, drv)| {
+                if self.random.below(3) == 0 {
+                    self.s.built(worker, &drv, succeeded("late"))
+                } else {
+                    self.s.stopped(worker, &drv)
+                }
+            }),
             _ => self.pick(|world| &mut world.running).map(|(worker, drv)| {
                 let output = drv.trim_end_matches(".drv").to_owned();
                 let result = if fails {
@@ -217,7 +237,7 @@ impl World {
         }
     }
 
-    fn check(&self) {
+    fn check(&mut self) {
         let mut expected: BTreeMap<&DrvPath, (Priority, Duration)> = self
             .s
             .nodes
@@ -256,6 +276,15 @@ impl World {
             }
         }
         assert_eq!(self.s.ready, ready);
+        if self.stopping.is_empty() {
+            for (_, drv) in &ready {
+                let held = self.s.builders(&self.s.nodes[drv]).count();
+                if held > 0 {
+                    assert!(self.s.make_room(drv, &BTreeMap::new()).is_none(), "{drv}");
+                    break;
+                }
+            }
+        }
         for worker in self.s.workers.values() {
             assert!(worker.running.len() <= worker.info.jobs);
         }
@@ -275,7 +304,11 @@ fn random_runs_keep_the_order_right_leave_nothing_idle_and_finish() {
         last.features.push("kvm".to_owned());
         let actions = world.s.add_worker(0, last);
         world.apply(actions);
-        while !(world.evals.is_empty() && world.plans.is_empty() && world.running.is_empty()) {
+        while !(world.evals.is_empty()
+            && world.plans.is_empty()
+            && world.running.is_empty()
+            && world.stopping.is_empty())
+        {
             world.answer(false);
             world.check();
         }

@@ -46,6 +46,7 @@ pub async fn serve_worker(socket: WebSocket, events: mpsc::Sender<Event>, id: Wo
             | WorkerMessage::Planned { .. }
             | WorkerMessage::BuildLog { .. }
             | WorkerMessage::Built { .. }
+            | WorkerMessage::Stopped { .. }
             | WorkerMessage::Push { .. }
             | WorkerMessage::PushDone { .. }
             | WorkerMessage::Missing { .. }

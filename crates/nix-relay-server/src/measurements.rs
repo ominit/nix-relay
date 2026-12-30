@@ -117,7 +117,9 @@ impl Measurements {
             self.worker_left(*id, now);
         } else if let Event::Worker { id, message } = event {
             if let WorkerMessage::Built { drv, result } = message {
-                self.step_finished(*id, drv, result, now);
+                self.step_finished(*id, drv, Some(result), now);
+            } else if let WorkerMessage::Stopped { drv } = message {
+                self.step_finished(*id, drv, None, now);
             } else if let WorkerMessage::Evaluated { build, .. } = message
                 && let Some(build) = self.builds.get_mut(build)
             {
@@ -158,11 +160,7 @@ impl Measurements {
                         step,
                     };
                     let key = (worker, running.step.drv.clone());
-                    if let Some(replaced) = self.running.insert(key, running)
-                        && let Some(info) = self.workers.get(&worker)
-                    {
-                        self.save_step(&replaced, info, "replaced", None, None, now);
-                    }
+                    self.running.insert(key, running);
                 }
             }
         }
@@ -190,17 +188,18 @@ impl Measurements {
         }
     }
 
-    fn step_finished(&mut self, id: WorkerId, drv: &str, result: &BuildResult, now: u64) {
+    fn step_finished(&mut self, id: WorkerId, drv: &str, result: Option<&BuildResult>, now: u64) {
         if let Some(running) = self.running.remove(&(id, drv.to_owned()))
             && let Some(worker) = self.workers.get(&id)
         {
             match result {
-                BuildResult::Succeeded { usage, .. } => {
+                Some(BuildResult::Succeeded { usage, .. }) => {
                     self.save_step(&running, worker, "succeeded", usage.as_deref(), None, now);
                 }
-                BuildResult::Failed { error } => {
+                Some(BuildResult::Failed { error }) => {
                     self.save_step(&running, worker, "failed", None, Some(error), now);
                 }
+                None => self.save_step(&running, worker, "stopped", None, None, now),
             }
         }
     }
