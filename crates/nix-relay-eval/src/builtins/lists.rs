@@ -4,7 +4,7 @@ use super::{Args, prims};
 use crate::{
     error::{Error, Result},
     symbol::Symbol,
-    value::{List, Slot, Value},
+    value::{List, Slot, State, Value},
 };
 
 prims! {
@@ -232,9 +232,10 @@ fn map<'a>(args: &Args<'_, 'a>) -> Result<Value<'a>> {
         0,
         "while evaluating the first argument passed to builtins.map",
     )?;
+    let fun = &*args.eval.arena.alloc(args.slot(0));
     let items = list
         .iter()
-        .map(|item| args.eval.defer(args.slot(0), &[*item]));
+        .map(|item| args.eval.lazy(State::Map(fun, item)));
     Ok(args.eval.alloc_list(items))
 }
 

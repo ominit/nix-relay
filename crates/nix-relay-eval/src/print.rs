@@ -62,7 +62,7 @@ impl<'e, 'a> Printer<'e, 'a> {
                     self.out.push_str("«potential infinite recursion»");
                     return Ok(());
                 }
-                State::Expr(..) | State::Call(_) => {
+                State::Expr(..) | State::Call(_) | State::Map(..) | State::MapAttr(..) => {
                     self.out
                         .push_str(if self.limited { "«thunk»" } else { "<CODE>" });
                     return Ok(());

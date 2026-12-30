@@ -122,7 +122,11 @@ impl<'a> Eval<'a> {
     pub fn defer(&self, fun: Slot<'a>, args: &[Slot<'a>]) -> Slot<'a> {
         let args = self.arena.alloc_slice_copy(args);
         let call = self.arena.alloc(PendingCall { fun, args });
-        Slot::Lazy(self.arena.alloc(Thunk::new(State::Call(call))))
+        self.lazy(State::Call(call))
+    }
+
+    pub fn lazy(&self, state: State<'a>) -> Slot<'a> {
+        Slot::Lazy(self.arena.alloc(Thunk::new(state)))
     }
 
     pub fn all(&self, attrs: &Attrs<'a>) -> &'a [Attr<'a>] {
@@ -171,6 +175,19 @@ impl<'a> Eval<'a> {
                 self.force(call.fun)
                     .and_then(|fun| self.call(fun, call.args, pos))
             }
+            State::Map(fun, item) => {
+                let _depth = self.enter(pos)?;
+                thunk.set(State::Busy);
+                self.force(*fun)
+                    .and_then(|fun| self.call(fun, &[*item], pos))
+            }
+            State::MapAttr(fun, attr) => {
+                let _depth = self.enter(pos)?;
+                thunk.set(State::Busy);
+                let name = self.wrap_str(self.symbols.name(attr.name), &[]);
+                self.force(*fun)
+                    .and_then(|fun| self.call(fun, &[name.into(), attr.value], pos))
+            }
         };
         match value {
             Ok(value) => {
@@ -214,7 +231,7 @@ impl<'a> Eval<'a> {
     }
 
     fn thunk(&self, expr: &'a Expr<'a>, env: &'a Env<'a>) -> Slot<'a> {
-        Slot::Lazy(self.arena.alloc(Thunk::new(State::Expr(expr, env))))
+        self.lazy(State::Expr(expr, env))
     }
 
     fn immediate(&self, expr: &'a Expr<'a>, env: &'a Env<'a>) -> Option<Slot<'a>> {
@@ -270,10 +287,15 @@ impl<'a> Eval<'a> {
                 }
                 Expr::Call { pos, fun, args } => {
                     let fun = self.eval(fun, env)?;
-                    let args = self
-                        .arena
-                        .alloc_slice_fill_iter(args.iter().map(|arg| self.delay(arg, env)));
-                    return self.call(fun, args, *pos);
+                    if let [arg] = args {
+                        return self.call(fun, &[self.delay(arg, env)], *pos);
+                    }
+                    if let [first, second] = args {
+                        let args = [self.delay(first, env), self.delay(second, env)];
+                        return self.call(fun, &args, *pos);
+                    }
+                    let args: Vec<_> = args.iter().map(|arg| self.delay(arg, env)).collect();
+                    return self.call(fun, &args, *pos);
                 }
                 Expr::Let(attrs, body) => {
                     env = self.recursive_env(attrs, env);

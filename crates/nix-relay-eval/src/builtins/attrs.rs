@@ -4,8 +4,9 @@ use super::{Args, prims};
 use crate::{
     attrs::{Attr, Attrs},
     error::{Error, Result},
+    pos::Pos,
     symbol::Symbol,
-    value::{Slot, Value},
+    value::{Slot, State, Value},
 };
 
 prims! {
@@ -191,13 +192,11 @@ fn map_attrs<'a>(args: &Args<'_, 'a>) -> Result<Value<'a>> {
         1,
         "while evaluating the second argument passed to builtins.mapAttrs",
     )?;
-    let mapped = eval.all(attrs).iter().map(|attr| {
-        let name = eval.wrap_str(eval.symbols.name(attr.name), &[]);
-        Attr {
-            value: eval.defer(args.slot(0), &[name.into(), attr.value]),
-            pos: crate::pos::Pos::NONE,
-            ..*attr
-        }
+    let fun = &*eval.arena.alloc(args.slot(0));
+    let mapped = eval.all(attrs).iter().map(|attr| Attr {
+        name: attr.name,
+        pos: Pos::NONE,
+        value: eval.lazy(State::MapAttr(fun, attr)),
     });
     Ok(Value::Attrs(Attrs::from_sorted(
         eval.arena,

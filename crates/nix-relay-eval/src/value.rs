@@ -1,7 +1,7 @@
 use std::cell::Cell;
 
 use crate::{
-    attrs::Attrs,
+    attrs::{Attr, Attrs},
     builtins::PrimDef,
     ir::{Expr, Lambda},
 };
@@ -70,6 +70,8 @@ pub enum State<'a> {
     Done(Value<'a>),
     Expr(&'a Expr<'a>, &'a Env<'a>),
     Call(&'a PendingCall<'a>),
+    Map(&'a Slot<'a>, &'a Slot<'a>),
+    MapAttr(&'a Slot<'a>, &'a Attr<'a>),
     Busy,
 }
 
