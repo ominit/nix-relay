@@ -1,4 +1,4 @@
-use std::{collections::BTreeSet, os::unix::ffi::OsStrExt, path::Path};
+use std::collections::BTreeSet;
 
 use nix_relay_store::{
     content::{Method, fixed_output_path},
@@ -94,8 +94,10 @@ fn present<'a>(
     let failed = |error: color_eyre::Report| Error::eval(args.pos, format!("{error:#}"));
     let digest = Digest::parse(hash, Some(Algorithm::Sha256)).map_err(failed)?;
     let path = fixed_output_path(name, method, &digest, &BTreeSet::new()).map_err(failed)?;
-    Ok(Path::new(&path)
-        .exists()
+    Ok(args
+        .eval
+        .store
+        .present(path.as_bytes())
         .then(|| store_string(args, path.as_bytes())))
 }
 
@@ -128,7 +130,7 @@ fn stored_tree<'a>(args: &Args<'_, 'a>) -> Result<Option<Value<'a>>> {
         .map_err(|error| Error::eval(args.pos, format!("{error:#}")))?;
     let known = fixed_output_path("source", Method::NixArchive, &digest, &BTreeSet::new())
         .map_err(|error| Error::eval(args.pos, format!("{error:#}")))?;
-    if known != source || !Path::new(std::ffi::OsStr::from_bytes(source.as_bytes())).exists() {
+    if known != source || !eval.store.present(source.as_bytes()) {
         return Ok(None);
     }
     let number = |name: &[u8]| -> Result<Option<i64>> {

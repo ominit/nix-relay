@@ -140,10 +140,10 @@ impl<'a> Store<'a> {
         let Single::Path(path) = drv else {
             return false;
         };
-        let Ok(contents) = self.read_file(eval, path, pos) else {
-            return false;
-        };
-        let Ok(drv) = Derivation::parse(&contents) else {
+        let Some(drv) = eval.derivations.created(path).or_else(|| {
+            let contents = self.read_file(eval, path, pos).ok()?;
+            Derivation::parse(&contents).ok().map(Rc::new)
+        }) else {
             return false;
         };
         drv.outputs

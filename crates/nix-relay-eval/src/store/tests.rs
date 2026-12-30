@@ -175,3 +175,23 @@ fn realisation_only_requests_missing_outputs() -> Result<()> {
     ensure!(called.get());
     Ok(())
 }
+
+#[test]
+fn fetchurl_can_reuse_a_pending_flat_file_without_calling_nix() -> Result<()> {
+    let arena = Bump::new();
+    let eval = Eval::new(&arena, settings(false), Store::default())?;
+    let dir = tempfile::tempdir()?;
+    fs::write(dir.path().join("payload"), b"abc")?;
+    let value = eval.eval_text(
+        br#"
+        let local = builtins.path { path = ./payload; recursive = false; };
+        in builtins.seq local (builtins.fetchurl {
+            url = "https://example.invalid/payload";
+            sha256 = "sha256-ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0=";
+        } == local)
+    "#,
+        dir.path().as_os_str().as_bytes(),
+    )?;
+    ensure!(matches!(value, Value::Bool(true)));
+    Ok(())
+}
