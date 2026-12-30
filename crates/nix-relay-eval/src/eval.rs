@@ -10,6 +10,7 @@ use crate::{
     bind::{Binder, Globals},
     builtins,
     error::{Context as _, Error, Kind, Result},
+    instantiate::Derivations,
     ir::{AttrName, AttrsExpr, Expr, Scope, Select},
     pos::{Pos, Sources},
     store::Store,
@@ -45,6 +46,7 @@ pub struct Eval<'a> {
     pub sources: Sources<'a>,
     pub settings: Settings,
     pub store: Store<'a>,
+    pub derivations: Derivations<'a>,
     globals: Globals<'a>,
     files: RefCell<HashMap<Vec<u8>, Slot<'a>>>,
     depth: Cell<usize>,
@@ -62,12 +64,15 @@ impl<'a> Eval<'a> {
             sources: Sources::default(),
             settings,
             store,
+            derivations: Derivations::default(),
             globals: Globals::new(),
             files: RefCell::default(),
             depth: Cell::new(0),
             calls: Cell::new(0),
         };
-        eval.globals = builtins::globals(&eval)?;
+        eval.globals = builtins::globals(&eval, None);
+        let derivation = eval.eval_text(include_bytes!("derivation.nix"), b"/")?;
+        eval.globals = builtins::globals(&eval, Some(derivation));
         Ok(eval)
     }
 

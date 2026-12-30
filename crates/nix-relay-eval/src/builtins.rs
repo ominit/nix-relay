@@ -56,8 +56,9 @@ const GLOBAL: &[&str] = &[
     "true",
 ];
 
-pub fn globals<'a>(eval: &Eval<'a>) -> Result<Globals<'a>> {
+pub fn globals<'a>(eval: &Eval<'a>, derivation: Option<Value<'a>>) -> Globals<'a> {
     let mut entries = constants(eval);
+    entries.extend(derivation.map(|derivation| ("derivation", derivation)));
     for def in [
         attrs::PRIMS,
         context::PRIMS,
@@ -96,7 +97,7 @@ pub fn globals<'a>(eval: &Eval<'a>) -> Result<Globals<'a>> {
         };
         globals.insert(eval.symbols.intern(shown.as_bytes()), value);
     }
-    Ok(globals)
+    globals
 }
 
 fn prim<'a>(eval: &Eval<'a>, def: &'static PrimDef) -> Value<'a> {

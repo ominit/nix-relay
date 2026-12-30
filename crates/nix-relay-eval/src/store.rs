@@ -55,6 +55,25 @@ impl<'a> Store<'a> {
         Ok(())
     }
 
+    pub fn add_text(
+        &self,
+        eval: &Eval<'a>,
+        name: &str,
+        contents: &[u8],
+        references: &std::collections::BTreeSet<String>,
+        pos: Pos,
+    ) -> Result<&'a [u8]> {
+        let digest = nix_relay_store::hash::Algorithm::Sha256.digest(contents);
+        nix_relay_store::content::fixed_output_path(
+            name,
+            nix_relay_store::content::Method::Text,
+            &digest,
+            references,
+        )
+        .map(|path| &*eval.arena.alloc_slice_copy(path.as_bytes()))
+        .map_err(|error| Error::eval(pos, error.to_string()))
+    }
+
     pub fn copy_path(&self, eval: &Eval<'a>, file: &[u8], pos: Pos) -> Result<&'a [u8]> {
         Err(eval.missing(file, pos))
     }

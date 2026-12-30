@@ -109,19 +109,7 @@ fn realise(
     paths: &HashMap<(&str, &str), &str>,
     found: &mut impl FnMut(Vec<u8>, &str),
 ) -> Result<()> {
-    let hash = |output: &str| {
-        let clear = match computed {
-            Some(parent) => format!("nix-computed-output:{}:{output}", nix32(&compress(parent))),
-            None => {
-                let (hash, _) = split(drv)?;
-                format!(
-                    "nix-upstream-output:{hash}:{}",
-                    output_path_name(drv_name(drv)?, output)
-                )
-            }
-        };
-        Ok::<_, color_eyre::Report>(Sha256::digest(clear))
-    };
+    let hash = |output: &str| placeholder_hash(drv, output, computed);
     let find = |output: &str| {
         paths
             .get(&(drv, output))
@@ -137,6 +125,28 @@ fn realise(
         realise(find(output)?, inner, Some(&hash(output)?), paths, found)?;
     }
     Ok(())
+}
+
+fn placeholder_hash(drv: &str, output: &str, computed: Option<&[u8]>) -> Result<Vec<u8>> {
+    let clear = match computed {
+        Some(parent) => format!("nix-computed-output:{}:{output}", nix32(&compress(parent))),
+        None => {
+            let (hash, _) = split(drv)?;
+            format!(
+                "nix-upstream-output:{hash}:{}",
+                output_path_name(drv_name(drv)?, output)
+            )
+        }
+    };
+    Ok(Sha256::digest(clear).to_vec())
+}
+
+pub fn output_placeholder(drv: &str, outputs: &[&str]) -> Result<String> {
+    let mut computed: Option<Vec<u8>> = None;
+    for output in outputs {
+        computed = Some(placeholder_hash(drv, output, computed.as_deref())?);
+    }
+    Ok(format!("/{}", nix32(&computed.unwrap_or_default())))
 }
 
 fn rewrite(value: &[u8], rewrites: &HashMap<Vec<u8>, String>) -> Vec<u8> {
@@ -181,7 +191,7 @@ fn drv_name(path: &str) -> Result<&str> {
     }
 }
 
-fn output_path_name(name: &str, output: &str) -> String {
+pub(super) fn output_path_name(name: &str, output: &str) -> String {
     if output == "out" {
         name.to_owned()
     } else {

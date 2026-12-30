@@ -1162,6 +1162,7 @@ name = "nix-relay-eval"
 version = "0.1.0"
 dependencies = [
  "bumpalo",
+ "color-eyre",
  "nix-relay-store",
 ]
 

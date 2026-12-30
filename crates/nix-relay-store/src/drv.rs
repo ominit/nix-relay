@@ -7,9 +7,12 @@ use color_eyre::eyre::{Result, WrapErr, bail, ensure, eyre};
 pub use nix_relay_protocol::InputOutputs;
 
 mod aterm;
+mod masked;
 mod resolve;
 
-pub use resolve::{Resolved, nix32, store_path};
+pub use masked::{Masked, placeholder};
+use resolve::output_path_name;
+pub use resolve::{Resolved, nix32, output_placeholder, store_path};
 
 pub const STORE: &str = "/nix/store/";
 const MAX_SIZE: u64 = 64 * 1024 * 1024;
@@ -21,7 +24,7 @@ pub struct Output {
     pub hash: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Derivation {
     pub outputs: BTreeMap<String, Output>,
     pub input_drvs: BTreeMap<String, InputOutputs>,

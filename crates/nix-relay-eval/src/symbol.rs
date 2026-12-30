@@ -48,6 +48,7 @@ well_known! {
     find_file = b"__findFile",
     function_args = b"__functionArgs",
     functor = b"__functor",
+    json = b"__json",
     ignore_nulls = b"__ignoreNulls",
     impure = b"__impure",
     less_than = b"__lessThan",

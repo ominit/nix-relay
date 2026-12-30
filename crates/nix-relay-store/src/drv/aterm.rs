@@ -176,7 +176,11 @@ impl Parser<'_> {
 }
 
 pub fn unparse(drv: &Derivation) -> Vec<u8> {
-    let mut w = b"Derive(".to_vec();
+    let mut w = if drv.has_dynamic_inputs() {
+        b"DrvWithVersion(\"xp-dyn-drv\",".to_vec()
+    } else {
+        b"Derive(".to_vec()
+    };
     list(&mut w, &drv.outputs, |w, (name, output)| {
         tuple(
             w,
@@ -188,7 +192,9 @@ pub fn unparse(drv: &Derivation) -> Vec<u8> {
             ],
         );
     });
-    w.extend_from_slice(b",[],");
+    w.push(b',');
+    list(&mut w, &drv.input_drvs, input);
+    w.push(b',');
     list(&mut w, &drv.input_srcs, |w, src| string(w, src.as_bytes()));
     w.push(b',');
     string(&mut w, drv.system.as_bytes());
@@ -200,6 +206,25 @@ pub fn unparse(drv: &Derivation) -> Vec<u8> {
     list(&mut w, &drv.env, |w, (key, value)| tuple(w, &[key, value]));
     w.push(b')');
     w
+}
+
+fn input(w: &mut Vec<u8>, (key, wanted): (&String, &InputOutputs)) {
+    w.push(b'(');
+    string(w, key.as_bytes());
+    w.push(b',');
+    let outputs = |w: &mut Vec<u8>| {
+        list(w, &wanted.outputs, |w, output| string(w, output.as_bytes()));
+    };
+    if wanted.dynamic.is_empty() {
+        outputs(w);
+    } else {
+        w.push(b'(');
+        outputs(w);
+        w.push(b',');
+        list(w, &wanted.dynamic, input);
+        w.push(b')');
+    }
+    w.push(b')');
 }
 
 fn list<T>(
