@@ -1,4 +1,17 @@
+pub const FETCHURL: &[u8] = b"<nix/fetchurl.nix>";
+
+pub fn external(path: &[u8]) -> &[u8] {
+    if path == FETCHURL {
+        b"/fetchurl.nix"
+    } else {
+        path
+    }
+}
+
 pub fn canonical(path: &[u8]) -> Vec<u8> {
+    if path == FETCHURL {
+        return path.to_vec();
+    }
     let mut out = Vec::with_capacity(path.len());
     for part in path.split(|c| *c == b'/') {
         match part {
@@ -35,6 +48,7 @@ pub fn parent(path: &[u8]) -> &[u8] {
 }
 
 pub fn base_name(path: &[u8]) -> &[u8] {
+    let path = external(path);
     let path = path.strip_suffix(b"/").unwrap_or(path);
     path.rsplit(|c| *c == b'/').next().unwrap_or_default()
 }

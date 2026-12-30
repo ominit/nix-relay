@@ -153,8 +153,10 @@ impl<'a> Eval<'a> {
                 contexts.push(Context::Path(copied));
                 Ok(copied)
             }
-            Value::Path(path) if how.keep_slash => Ok(path.0),
-            Value::Path(path) => Ok(arena.alloc_slice_copy(&path::canonical(path.0))),
+            Value::Path(path) if how.keep_slash => Ok(path::external(path.0)),
+            Value::Path(path) => {
+                Ok(arena.alloc_slice_copy(&path::canonical(path::external(path.0))))
+            }
             Value::Attrs(attrs) => {
                 let how = Coerce {
                     keep_slash: false,

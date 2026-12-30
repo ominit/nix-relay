@@ -238,3 +238,25 @@ fn flat_copy_removes_the_executable_bit_before_a_recursive_copy() -> Result<()> 
     );
     Ok(())
 }
+
+#[test]
+fn pure_fetchurl_import_produces_the_bootstrap_derivation() -> Result<()> {
+    let arena = Bump::new();
+    let eval = Eval::new(&arena, settings(true), Store::default())?;
+    let value = eval.eval_text(
+        br#"
+        let f = import <nix/fetchurl.nix> {
+            name = "foo";
+            url = "https://example.invalid/download";
+            sha256 = "sha256-ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0=";
+        };
+        in [ f.drvPath f.outPath ]
+    "#,
+        b"/",
+    )?;
+    ensure!(
+        eval.print(value, true)?
+            == r#"[ "/nix/store/j3n4m2cn92a9ppp3naxvrnc4kvbaq5df-foo.drv" "/nix/store/p8hd84z8vx40y3q2l1mmbfd9y23h7g1a-foo" ]"#
+    );
+    Ok(())
+}

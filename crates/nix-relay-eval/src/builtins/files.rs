@@ -284,6 +284,9 @@ fn find_file<'a>(args: &Args<'_, 'a>) -> Result<Value<'a>> {
             return Ok(eval.alloc_path(&file));
         }
     }
+    if name == b"nix/fetchurl.nix" {
+        return Ok(eval.alloc_path(path::FETCHURL));
+    }
     let name = String::from_utf8_lossy(name);
     let message = if eval.settings.pure {
         format!("cannot look up '<{name}>' in pure evaluation mode (use '--impure' to override)")
@@ -346,5 +349,5 @@ fn to_path<'a>(args: &Args<'_, 'a>) -> Result<Value<'a>> {
         args.pos,
         "while evaluating the first argument passed to builtins.toPath",
     )?;
-    Ok(eval.alloc_str_with(&file, eval.alloc_contexts(contexts)))
+    Ok(eval.alloc_str_with(path::external(&file), eval.alloc_contexts(contexts)))
 }

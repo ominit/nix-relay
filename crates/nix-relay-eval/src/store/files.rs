@@ -96,6 +96,13 @@ impl<'a> Store<'a> {
     }
 
     fn traverse(&self, pure: bool, file: &[u8], follow: bool) -> io::Result<Node<'a>> {
+        if file == path::FETCHURL {
+            return Ok(Node {
+                path: file.to_vec(),
+                source: Source::Bytes(include_bytes!("../fetchurl.nix")),
+                kind: b"regular",
+            });
+        }
         let mut file = path::canonical(file);
         'resolve: for _ in 0..1024 {
             let mut current = PathBuf::from("/");
