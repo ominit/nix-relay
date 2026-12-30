@@ -50,7 +50,11 @@ impl Derivation {
         let bytes = tokio::fs::read(path)
             .await
             .wrap_err_with(|| format!("reading {shown}"))?;
-        aterm::parse(&bytes).wrap_err_with(|| format!("parsing {shown}"))
+        Self::parse(&bytes).wrap_err_with(|| format!("parsing {shown}"))
+    }
+
+    pub fn parse(bytes: &[u8]) -> Result<Self> {
+        aterm::parse(bytes)
     }
 
     pub fn static_outputs(&self) -> BTreeMap<String, String> {
