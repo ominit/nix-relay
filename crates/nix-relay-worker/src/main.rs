@@ -1,15 +1,3 @@
-mod daemon;
-mod drv;
-mod jobs;
-mod nix;
-mod plan;
-mod realise;
-mod roots;
-mod sample;
-mod session;
-mod spool;
-mod trust;
-
 use std::{io::IsTerminal, path::PathBuf, time::Duration};
 
 use clap::Parser;
@@ -17,7 +5,10 @@ use color_eyre::eyre::{Result, WrapErr, eyre};
 use nix_relay_protocol::{WorkerInfo, hostname, machine_id};
 use tracing_subscriber::EnvFilter;
 
-use crate::session::Settings;
+use nix_relay_worker::{
+    nix,
+    session::{self, Settings},
+};
 
 #[derive(Parser)]
 #[command(
