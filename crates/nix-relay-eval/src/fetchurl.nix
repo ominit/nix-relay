@@ -1,4 +1,5 @@
 {
+  # deadnix: skip
   system ? "",
   url,
   name ? builtins.baseNameOf (builtins.toString url),

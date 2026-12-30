@@ -246,6 +246,7 @@ fn pure_fetchurl_import_produces_the_bootstrap_derivation() -> Result<()> {
     let value = eval.eval_text(
         br#"
         let f = import <nix/fetchurl.nix> {
+            system = "x86_64-linux";
             name = "foo";
             url = "https://example.invalid/download";
             sha256 = "sha256-ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0=";

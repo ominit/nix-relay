@@ -22,8 +22,15 @@
     };
   };
 
-  perSystem = {baseline, ...}: {
-    baseline.rust.tests.nix-relay-perf.perf = true;
+  perSystem = {
+    baseline,
+    pkgs,
+    ...
+  }: {
+    baseline.rust.tests = {
+      nix-relay-eval.env.NIX_LANG_TESTS = "${pkgs.nixVersions.git.src}/tests/functional/lang";
+      nix-relay-perf.perf = true;
+    };
 
     packages = {
       inherit (baseline.crates) nix-relay-server nix-relay-worker nixr;

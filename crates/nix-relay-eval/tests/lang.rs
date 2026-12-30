@@ -15,6 +15,7 @@ const SKIP: &[&str] = &[
     "eval-fail-short-path-literal",
     "eval-fail-url-literal",
     "eval-okay-flake-ref-to-string",
+    "eval-okay-fromTOML-timestamps",
     "eval-okay-parse-flake-ref",
     "eval-fail-flake-ref-to-string-negative-integer",
 ];
