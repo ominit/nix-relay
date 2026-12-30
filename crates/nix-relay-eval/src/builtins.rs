@@ -10,6 +10,7 @@ mod attrs;
 mod context;
 mod control;
 mod derivations;
+mod fetch;
 mod files;
 mod hashes;
 mod json;
@@ -64,6 +65,7 @@ pub fn globals<'a>(eval: &Eval<'a>, derivation: Option<Value<'a>>) -> Globals<'a
         context::PRIMS,
         control::PRIMS,
         derivations::PRIMS,
+        fetch::PRIMS,
         files::PRIMS,
         hashes::PRIMS,
         json::PRIMS,

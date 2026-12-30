@@ -1164,6 +1164,7 @@ dependencies = [
  "bumpalo",
  "color-eyre",
  "nix-relay-store",
+ "serde_json",
 ]
 
 [[package]]

@@ -37,6 +37,7 @@ pub struct Settings {
     pub home: Option<Vec<u8>>,
     pub search_path: Vec<(Vec<u8>, Vec<u8>)>,
     pub log: Box<dyn Fn(&str)>,
+    pub ask_nix: Box<dyn Fn(&str) -> Result<String, String>>,
 }
 
 pub struct Eval<'a> {

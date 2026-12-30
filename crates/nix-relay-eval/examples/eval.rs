@@ -27,6 +27,17 @@ fn run(args: &[std::ffi::OsString]) -> bool {
         log: Box::new(|line| {
             let _ = writeln!(std::io::stderr(), "{line}");
         }),
+        ask_nix: Box::new(|expr| {
+            let output = std::process::Command::new("nix")
+                .args(["eval", "--json", "--impure", "--expr", expr])
+                .output()
+                .map_err(|error| error.to_string())?;
+            if output.status.success() {
+                Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+            } else {
+                Err(String::from_utf8_lossy(&output.stderr).into_owned())
+            }
+        }),
     };
     let eval = match Eval::new(&arena, settings, Store::default()) {
         Ok(eval) => eval,
