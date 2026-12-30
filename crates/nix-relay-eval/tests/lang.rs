@@ -132,6 +132,7 @@ fn settings(dir: &Path, name: &str) -> Settings {
         home: Some(b"/fake-home".to_vec()),
         search_path,
         log: Box::new(|_| {}),
+        ask_nix: Box::new(|_| Err("Nix delegation disabled in language tests".to_owned())),
     }
 }
 
