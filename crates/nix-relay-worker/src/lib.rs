@@ -1,7 +1,9 @@
 mod daemon;
+mod evaluate;
 pub mod evaluator;
 mod flake;
 mod jobs;
+pub mod machine;
 pub mod nix;
 pub mod plan;
 mod realise;

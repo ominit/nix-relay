@@ -3,6 +3,7 @@ use nix_relay_protocol::{InputOutputs, Usage};
 use super::*;
 
 mod abandoned;
+mod needs;
 mod priority;
 mod random;
 

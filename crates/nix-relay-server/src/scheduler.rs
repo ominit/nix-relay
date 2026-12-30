@@ -12,6 +12,7 @@ use nix_relay_protocol::{
 
 use self::{
     inputs::{Inputs, Pending},
+    needs::Needs,
     workers::Worker,
 };
 use crate::{
@@ -22,6 +23,7 @@ use crate::{
 mod chains;
 mod dispatch;
 mod inputs;
+mod needs;
 mod workers;
 
 pub type WorkerId = u64;
@@ -145,6 +147,7 @@ struct Build {
     request: BuildRequest,
     priority: Priority,
     phase: Phase,
+    needs: Needs,
 }
 
 pub struct Scheduler {
@@ -223,10 +226,17 @@ impl Scheduler {
         if self.workers.remove(&id).is_none() {
             return Vec::new();
         }
-        for build in self.builds.values_mut() {
-            if matches!(build.phase, Phase::Evaluating(worker) if worker == id) {
-                build.phase = Phase::Queued;
+        let mut actions = Vec::new();
+        let mut interrupted = Vec::new();
+        for (&build, state) in &mut self.builds {
+            if matches!(state.phase, Phase::Evaluating(worker) if worker == id) {
+                state.phase = Phase::Queued;
+                state.needs.clear();
+                interrupted.push(build);
             }
+        }
+        for build in interrupted {
+            self.detach(build, &mut actions);
         }
         for expansion in self.expansions.values_mut() {
             if matches!(expansion.state, ExpansionState::Planning(worker) if worker == id) {
@@ -248,7 +258,8 @@ impl Scheduler {
             self.notes.push(Note::Ready(drv.clone()));
         }
         self.ready.extend(requeued);
-        self.dispatch()
+        actions.extend(self.dispatch());
+        actions
     }
 
     pub fn submit(
@@ -263,6 +274,7 @@ impl Scheduler {
                 request,
                 priority,
                 phase: Phase::Queued,
+                needs: Needs::new(),
             },
         );
         self.dispatch()
@@ -518,6 +530,7 @@ impl Scheduler {
                     self.satisfy(&dependent, drv, &mut actions);
                 }
                 for build in builds {
+                    self.answer_needs(build, &mut actions);
                     self.finish_if_done(build, &mut actions);
                 }
             }
@@ -646,17 +659,7 @@ impl Scheduler {
         if !remaining.is_empty() {
             return;
         }
-        let paths: Result<BTreeMap<String, StorePath>, String> = outputs
-            .iter()
-            .map(|(name, PlannedOutput { drv, path })| {
-                let built = self.nodes.get(drv).and_then(|node| node.outputs.get(name));
-                match built.or(path.as_ref()) {
-                    Some(path) => Ok((name.clone(), path.clone())),
-                    None => Err(format!("{drv} did not produce its output {name}")),
-                }
-            })
-            .collect();
-        let outcome = match paths {
+        let outcome = match self.made(outputs) {
             Ok(outputs) => Outcome::Succeeded {
                 outputs,
                 cache: self.cache_url.clone(),
@@ -667,7 +670,12 @@ impl Scheduler {
     }
 
     fn finish(&mut self, build: BuildId, outcome: Outcome, actions: &mut Vec<Action>) {
-        if self.builds.remove(&build).is_some() {
+        if let Some(removed) = self.builds.remove(&build) {
+            if let Phase::Evaluating(worker) = removed.phase
+                && !removed.needs.is_empty()
+            {
+                actions.push(Action::Worker(worker, RelayMessage::Release { build }));
+            }
             self.detach(build, actions);
             actions.push(Action::Client(build, ClientEvent::Finished { outcome }));
         }

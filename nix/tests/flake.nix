@@ -69,6 +69,9 @@
       });
     endless = mk "endless" [] (awayOnly // {args = ["-c" "echo started; exec /coreutils/bin/sleep 86421"];});
     waiting = mk "waiting" [] awayOnly;
+    imported = mk "imported" [] (awayOnly // {args = ["-c" "echo '\"imported ${nonce}\"' > $out"];});
+    read = mk "read" [] (floating // awayOnly // {args = ["-c" "echo read ${nonce} > $out"];});
+    imports = mk "imports" [(import imported) (builtins.replaceStrings ["\n"] [""] (builtins.readFile "${read}"))] {};
     rev = mk "rev" [] {args = ["-c" "echo ${self.dirtyRev or self.rev or "none"} > $out"];};
     fetched = mk "fetched" [
       "${builtins.fetchGit {
@@ -78,7 +81,7 @@
     ] {};
   in {
     packages.${system} = {
-      inherit top broken busy endless waiting gated multi rev caTop awayTop dynamic flakyTop cutoffTop impure fetched;
+      inherit top broken busy endless waiting gated multi rev caTop awayTop dynamic flakyTop cutoffTop impure fetched imports;
       default = top;
     };
   };

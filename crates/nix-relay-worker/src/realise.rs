@@ -294,7 +294,7 @@ impl Context {
         command
     }
 
-    fn extra_cache(&self) -> &[String] {
+    pub fn extra_cache(&self) -> &[String] {
         if self.cache_host {
             &[]
         } else {

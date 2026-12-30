@@ -198,7 +198,7 @@ fn ask_nix<'a>(args: &Args<'_, 'a>, builtin: &str) -> Result<Value<'a>> {
     let mut json = Vec::new();
     let mut contexts = Contexts::new();
     eval.write_json(&mut json, args.value(0)?, &mut contexts, args.pos, false)?;
-    eval.store.realise(eval, &contexts, args.pos)?;
+    let json = eval.store.realise(eval, &contexts, json, args.pos)?;
     let mut text = Vec::new();
     crate::json::quote(&mut text, &json, args.pos)?;
     let text = String::from_utf8_lossy(&text).replace("${", "\\${");

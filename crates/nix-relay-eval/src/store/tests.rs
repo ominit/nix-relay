@@ -12,6 +12,8 @@ use crate::{
     value::{Context, Single, Value},
 };
 
+use nix_relay_store::drv::output_placeholder;
+
 use color_eyre::eyre::{Result, ensure, eyre};
 
 fn settings(pure: bool) -> Settings {
@@ -147,7 +149,7 @@ fn realisation_only_requests_missing_outputs() -> Result<()> {
     let called = Cell::new(false);
     let store = Store::with_realise(Box::new(|_, contexts, _| {
         called.set(matches!(contexts, [Context::Output(_, b"missing")]));
-        Ok(())
+        Ok(vec![b"/nix/store/made".to_vec()])
     }));
     let eval = Eval::new(&arena, settings(true), store)?;
     let out = eval
@@ -166,14 +168,19 @@ fn realisation_only_requests_missing_outputs() -> Result<()> {
     )?;
     let drv = arena.alloc(Single::Path(path));
     let available = Context::Output(drv, b"out");
-    eval.store.realise(&eval, &[available], Pos::NONE)?;
+    eval.store
+        .realise(&eval, &[available], Vec::new(), Pos::NONE)?;
     ensure!(!called.get());
-    eval.store.realise(
+    let path = String::from_utf8_lossy(path);
+    let missing = output_placeholder(&path, &["missing"])?;
+    let text = eval.store.realise(
         &eval,
         &[available, Context::Output(drv, b"missing")],
+        format!("{missing}/file").into_bytes(),
         Pos::NONE,
     )?;
     ensure!(called.get());
+    ensure!(text == b"/nix/store/made/file");
     Ok(())
 }
 

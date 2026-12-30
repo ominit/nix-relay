@@ -7,7 +7,7 @@ use hmac::{Hmac, KeyInit, Mac};
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 pub const MAX_MESSAGE: usize = 1024 * 1024 * 1024;
 
 const MACHINE_KEY: &[u8] = b"nix-relay machine";
@@ -17,6 +17,7 @@ pub type UploadId = u64;
 pub type PushId = u64;
 pub type QueryId = u64;
 pub type ShareId = u64;
+pub type NeedId = u64;
 pub type StorePath = String;
 pub type DrvPath = String;
 
@@ -153,6 +154,11 @@ pub enum WorkerMessage {
         build: BuildId,
         result: EvalResult,
     },
+    Need {
+        build: BuildId,
+        need: NeedId,
+        plan: Plan,
+    },
     Planned {
         build: BuildId,
         drv: DrvPath,
@@ -214,6 +220,10 @@ pub enum RelayMessage {
         build: BuildId,
         drv: DrvPath,
         outputs: BTreeSet<String>,
+    },
+    Needed {
+        need: NeedId,
+        outputs: BTreeMap<String, StorePath>,
     },
     UploadDone {
         upload: UploadId,

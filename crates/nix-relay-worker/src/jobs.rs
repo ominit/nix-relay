@@ -1,16 +1,15 @@
 use std::{
-    collections::{BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     process::Stdio,
     sync::{
-        Arc, Mutex,
+        Mutex,
         atomic::{AtomicU64, Ordering},
     },
 };
 
 use color_eyre::eyre::{Result, WrapErr, bail};
 use nix_relay_protocol::{
-    BuildId, BuildRequest, DrvPath, EvalResult, Plan, PushId, Realised, StorePath, UploadId,
-    WorkerMessage,
+    BuildId, DrvPath, NeedId, PushId, Realised, StorePath, UploadId, WorkerMessage,
 };
 use tokio::{
     io::AsyncReadExt,
@@ -19,10 +18,9 @@ use tokio::{
 
 use crate::{
     daemon,
-    evaluator::{Evaluation, Language},
-    flake,
+    evaluator::Language,
     nix::{self, Outbox},
-    plan::{self, Locator, Planner},
+    plan::Planner,
     roots::Roots,
     spool,
 };
@@ -44,18 +42,9 @@ pub struct Context {
     pub pushes: Mutex<HashMap<PushId, mpsc::Sender<PushReply>>>,
     pub next_push: AtomicU64,
     pub locates: Mutex<HashMap<BuildId, oneshot::Sender<Vec<StorePath>>>>,
+    pub needs: Mutex<HashMap<NeedId, oneshot::Sender<BTreeMap<String, StorePath>>>>,
+    pub next_need: AtomicU64,
     pub stops: Mutex<HashMap<DrvPath, oneshot::Sender<()>>>,
-}
-
-struct Locate<'a> {
-    ctx: &'a Context,
-    build: BuildId,
-}
-
-impl Locator for Locate<'_> {
-    fn locate(&self, paths: Vec<String>) -> impl Future<Output = Vec<String>> + Send {
-        self.ctx.locate(self.build, paths)
-    }
 }
 
 struct PendingPush<'a> {
@@ -115,7 +104,24 @@ impl Context {
         }
     }
 
-    async fn locate(&self, build: BuildId, paths: Vec<String>) -> Vec<String> {
+    pub fn needed(&self, need: NeedId, outputs: BTreeMap<String, StorePath>) {
+        let tx = self
+            .needs
+            .lock()
+            .ok()
+            .and_then(|mut needs| needs.remove(&need));
+        if let Some(tx) = tx {
+            let _ = tx.send(outputs);
+        }
+    }
+
+    pub fn forget_needs(&self) {
+        if let Ok(mut needs) = self.needs.lock() {
+            needs.retain(|_, tx| !tx.is_closed());
+        }
+    }
+
+    pub async fn locate(&self, build: BuildId, paths: Vec<String>) -> Vec<String> {
         let (tx, rx) = oneshot::channel();
         if let Ok(mut locates) = self.locates.lock() {
             locates.insert(build, tx);
@@ -228,134 +234,7 @@ impl Context {
         result.err().map(|error| format!("{error:#}"))
     }
 
-    pub async fn eval(
-        &self,
-        build: BuildId,
-        request: BuildRequest,
-        upload: mpsc::Receiver<Vec<u8>>,
-    ) -> EvalResult {
-        match self.flake(build, request, upload).await {
-            Ok(plan) => EvalResult::Planned { plan },
-            Err(error) => EvalResult::Failed {
-                error: format!("{error:#}"),
-            },
-        }
-    }
-
-    pub async fn plan_dynamic(&self, drv: String, outputs: BTreeSet<String>) -> EvalResult {
-        match self.planner.plan_dynamic(drv, outputs).await {
-            Ok(plan) => EvalResult::Planned { plan },
-            Err(error) => EvalResult::Failed {
-                error: format!("{error:#}"),
-            },
-        }
-    }
-
-    async fn flake(
-        &self,
-        build: BuildId,
-        request: BuildRequest,
-        upload: mpsc::Receiver<Vec<u8>>,
-    ) -> Result<Plan> {
-        let BuildRequest::Flake {
-            source,
-            source_info,
-            subdir,
-            attributes,
-            outputs,
-            sources,
-        } = request;
-        let key = Roots::build_key(build);
-        self.roots.protect(&key, &sources);
-        let missing = nix::invalid_paths(&sources).await?;
-        if !missing.is_empty() {
-            self.out
-                .send(WorkerMessage::Upload {
-                    build,
-                    paths: missing,
-                })
-                .await?;
-            self.import(upload).await?;
-        }
-        let stored = flake::stored_inputs(&source, &subdir, &sources).await?;
-        let expr = flake::expr(
-            &source,
-            &source_info,
-            &subdir,
-            &attributes,
-            outputs.is_some(),
-            &stored,
-        );
-
-        let locate = Locate { ctx: self, build };
-        let plan = match Evaluation::run(
-            &self.out,
-            build,
-            &self.language,
-            &expr,
-            outputs.as_deref(),
-        )
-        .await
-        {
-            Ok(mut evaluation) => {
-                let roots = vec![(evaluation.drv.clone(), evaluation.outputs.clone())];
-                let plan = self
-                    .planner
-                    .plan(roots, evaluation.derivations.clone(), &locate)
-                    .await?;
-                let drvs: Vec<DrvPath> = plan.derivations.iter().map(|d| d.drv.clone()).collect();
-                self.roots.protect(&key, &drvs);
-                evaluation
-                    .store(&drvs)
-                    .await
-                    .wrap_err("adding the derivations to the store")?;
-                plan
-            }
-            Err(error) => {
-                let roots = self.evaluate_with_nix(build, &expr, outputs).await?;
-                tracing::warn!("Nix evaluated what our evaluator could not: {error:#}");
-                self.roots.protect(&key, roots.iter().map(|(drv, _)| drv));
-                self.planner.plan(roots, Arc::default(), &locate).await?
-            }
-        };
-        if !self.cache_host && !plan.derivations.is_empty() {
-            let derivations: Vec<String> = plan.derivations.iter().map(|d| d.drv.clone()).collect();
-            self.push(&derivations, Vec::new())
-                .await
-                .wrap_err("pushing derivations to the cache host")?;
-        }
-        Ok(plan)
-    }
-
-    async fn evaluate_with_nix(
-        &self,
-        build: BuildId,
-        expr: &str,
-        outputs: Option<String>,
-    ) -> Result<plan::Roots> {
-        let mut command = nix::command("nix");
-        command.args([
-            "build",
-            "--dry-run",
-            "--json",
-            "--quiet",
-            "--option",
-            "substitute",
-            "false",
-            "--expr",
-            expr,
-        ]);
-        if let Some(outputs) = outputs {
-            command.arg(format!("^{outputs}"));
-        }
-        let stdout = nix::run(command, &self.out, |line| {
-            (!is_dry_run_summary(&line)).then_some(WorkerMessage::EvalLog { build, line })
-        })
-        .await?;
-        plan::roots(&String::from_utf8_lossy(&stdout))
-    }
-
-    async fn import(&self, upload: mpsc::Receiver<Vec<u8>>) -> Result<()> {
+    pub(crate) async fn import(&self, upload: mpsc::Receiver<Vec<u8>>) -> Result<()> {
         let mut child = nix::command("nix-store")
             .arg("--import")
             .stdin(Stdio::piped())
@@ -402,11 +281,4 @@ async fn export(out: &Outbox, push: PushId, paths: &[String]) -> Result<()> {
         bail!("nix-store --export failed with {status}");
     }
     Ok(())
-}
-
-fn is_dry_run_summary(line: &str) -> bool {
-    line.starts_with("  /nix/store/")
-        || line.contains("Ignoring dynamic derivation")
-        || ((line.starts_with("these ") || line.starts_with("this "))
-            && (line.ends_with(" will be built:") || line.contains(" will be fetched")))
 }

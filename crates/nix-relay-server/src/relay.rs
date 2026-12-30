@@ -250,6 +250,9 @@ impl Relay {
             WorkerMessage::Evaluated { build, result } => {
                 self.scheduler.evaluated(id, build, result)
             }
+            WorkerMessage::Need { build, need, plan } => {
+                self.scheduler.needed(id, build, need, plan)
+            }
             WorkerMessage::Planned { build, drv, result } => {
                 self.scheduler.planned(id, build, drv, result)
             }

@@ -1,12 +1,13 @@
 use std::{io::IsTerminal, path::PathBuf, time::Duration};
 
 use clap::Parser;
-use color_eyre::eyre::{Result, WrapErr, eyre};
+use color_eyre::eyre::{Result, WrapErr};
 use nix_relay_protocol::{WorkerInfo, hostname, machine_id};
 use tracing_subscriber::EnvFilter;
 
 use nix_relay_worker::{
     evaluator::child,
+    machine::memory,
     nix,
     session::{self, Settings},
 };
@@ -56,7 +57,7 @@ async fn work() -> Result<()> {
             features: features().await?,
             jobs: default_jobs().await,
             cores: std::thread::available_parallelism().map_or(1, usize::from),
-            memory: memory().wrap_err("reading /proc/meminfo")?,
+            memory: memory()?,
         },
     };
 
@@ -103,17 +104,6 @@ async fn systems() -> Result<Vec<String>> {
         }
     }
     Ok(systems)
-}
-
-fn memory() -> Result<u64> {
-    let meminfo = std::fs::read_to_string("/proc/meminfo")?;
-    let kib: u64 = meminfo
-        .lines()
-        .find_map(|line| line.strip_prefix("MemTotal:")?.strip_suffix("kB"))
-        .ok_or_else(|| eyre!("no MemTotal"))?
-        .trim()
-        .parse()?;
-    Ok(kib * 1024)
 }
 
 async fn default_jobs() -> usize {

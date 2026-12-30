@@ -286,6 +286,13 @@
             steps = {step["key"]: step["outcome"] for step in measured_steps()}
             assert steps["endless"] == "stopped" and steps["waiting"] == "succeeded", steps
 
+        with subtest("an evaluation imports what other machines build for it"):
+            out = client.succeed("cd /root/proj && echo sixth > nonce && rm -f result* && nixr build .#imports 2>&1")
+            print(out)
+            assert "building imported on builder" in out and "building read on builder" in out
+            assert out.index("built read") < out.index("building imports")
+            client.succeed("grep -q 'imported sixth read sixth' /root/proj/result")
+
         with subtest("a flake that fetches a git repository evaluates on the worker"):
             client.succeed(
                 "git init -q /srv/dep && echo dep > /srv/dep/file",

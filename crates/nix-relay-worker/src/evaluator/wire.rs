@@ -10,14 +10,32 @@ pub const JSON: u8 = 0;
 pub const DERIVATION: u8 = 1;
 pub const DATA: u8 = 2;
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Language {
+    pub system: String,
+    pub pipe_operators: bool,
+    pub import_from_derivation: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Output {
+    pub drv: DrvPath,
+    pub name: String,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Request {
     Evaluate {
         expr: String,
         outputs: Option<String>,
-        system: String,
-        pipe_operators: bool,
+        language: Language,
+    },
+    Realised {
+        paths: Vec<StorePath>,
+    },
+    Closure {
+        paths: Vec<DrvPath>,
     },
     Export {
         paths: BTreeSet<StorePath>,
@@ -30,6 +48,12 @@ pub enum Answer {
     Evaluated {
         drv: DrvPath,
         outputs: BTreeSet<String>,
+    },
+    Realise {
+        outputs: Vec<Output>,
+    },
+    Closure {
+        paths: BTreeSet<StorePath>,
     },
     Exported,
     Failed {

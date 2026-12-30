@@ -40,7 +40,7 @@ fn add_source<'a>(
     contexts: Contexts<'a>,
 ) -> Result<Value<'a>> {
     let eval = args.eval;
-    eval.store.realise(eval, &contexts, args.pos)?;
+    source.file = eval.store.realise(eval, &contexts, source.file, args.pos)?;
     if !contexts.is_empty() {
         source.references = eval.store.references(&source.file);
     }
@@ -262,7 +262,7 @@ fn find_file<'a>(args: &Args<'_, 'a>) -> Result<Value<'a>> {
             pos,
             "while evaluating the 'path' attribute passed to builtins.findFile",
         )?;
-        eval.store.realise(eval, &contexts, pos)?;
+        let path = eval.store.realise(eval, &contexts, path.to_vec(), pos)?;
         entries.push((prefix, path));
     }
     let name = args.plain_str(
@@ -277,7 +277,7 @@ fn find_file<'a>(args: &Args<'_, 'a>) -> Result<Value<'a>> {
             continue;
         }
         let base =
-            std::path::absolute(os(base)).map_err(|error| Error::eval(pos, error.to_string()))?;
+            std::path::absolute(os(&base)).map_err(|error| Error::eval(pos, error.to_string()))?;
         let suffix = path::canonical(suffix);
         let file = path::canonical(&[base.as_os_str().as_bytes(), &suffix].concat());
         if let Some(file) = eval.store.find(eval, &file, false, true, pos)? {
@@ -312,7 +312,7 @@ fn store_path<'a>(args: &Args<'_, 'a>) -> Result<Value<'a>> {
         pos,
         "while evaluating the first argument passed to 'builtins.storePath'",
     )?;
-    eval.store.realise(eval, &contexts, pos)?;
+    file = eval.store.realise(eval, &contexts, file, pos)?;
     if store_root(&file) != Some(file.as_slice()) {
         let mut ancestor = file.as_slice();
         while ancestor != b"/" {

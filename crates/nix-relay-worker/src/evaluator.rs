@@ -13,6 +13,7 @@ use tokio::{
 };
 
 use self::wire::{Answer, Frame, Request};
+pub use self::wire::{Language, Output};
 use crate::{
     daemon,
     nix::{self, Outbox},
@@ -23,9 +24,21 @@ mod wire;
 
 pub type Derivations = HashMap<DrvPath, Arc<Derivation>>;
 
-pub struct Language {
-    pub system: String,
-    pub pipe_operators: bool,
+pub enum Step {
+    Evaluated {
+        drv: DrvPath,
+        outputs: BTreeSet<String>,
+    },
+    Realise {
+        outputs: Vec<Output>,
+    },
+}
+
+pub struct Evaluation {
+    child: Child,
+    stdin: ChildStdin,
+    stdout: BufReader<ChildStdout>,
+    derivations: Arc<Derivations>,
 }
 
 impl Language {
@@ -36,21 +49,13 @@ impl Language {
             pipe_operators: experimental
                 .split_whitespace()
                 .any(|feature| feature == "pipe-operators"),
+            import_from_derivation: nix::config("allow-import-from-derivation").await? == "true",
         })
     }
 }
 
-pub struct Evaluation {
-    _child: Child,
-    stdin: ChildStdin,
-    stdout: BufReader<ChildStdout>,
-    pub derivations: Arc<Derivations>,
-    pub drv: DrvPath,
-    pub outputs: BTreeSet<String>,
-}
-
 impl Evaluation {
-    pub async fn run(
+    pub async fn start(
         out: &Outbox,
         build: BuildId,
         language: &Language,
@@ -64,122 +69,123 @@ impl Evaluation {
             .stderr(Stdio::piped())
             .spawn()
             .wrap_err("starting the evaluator")?;
-        let (Some(mut stdin), Some(stdout), Some(stderr)) =
+        let (Some(stdin), Some(stdout), Some(stderr)) =
             (child.stdin.take(), child.stdout.take(), child.stderr.take())
         else {
             bail!("the evaluator has no pipes");
         };
-        let logs = {
-            let out = out.clone();
-            let mut lines = BufReader::new(stderr).lines();
-            tokio::spawn(async move {
-                while let Ok(Some(line)) = lines.next_line().await {
-                    if out
-                        .send(WorkerMessage::EvalLog { build, line })
-                        .await
-                        .is_err()
-                    {
-                        return;
-                    }
+        let out = out.clone();
+        let mut lines = BufReader::new(stderr).lines();
+        tokio::spawn(async move {
+            while let Ok(Some(line)) = lines.next_line().await {
+                let log = WorkerMessage::EvalLog { build, line };
+                if out.send(log).await.is_err() {
+                    return;
                 }
-            })
+            }
+        });
+        let mut evaluation = Self {
+            child,
+            stdin,
+            stdout: BufReader::new(stdout),
+            derivations: Arc::default(),
         };
-        send(
-            &mut stdin,
-            &Request::Evaluate {
+        evaluation
+            .ask(&Request::Evaluate {
                 expr: expr.to_owned(),
                 outputs: outputs.map(str::to_owned),
-                system: language.system.clone(),
-                pipe_operators: language.pipe_operators,
-            },
-        )
-        .await?;
+                language: language.clone(),
+            })
+            .await?;
+        Ok(evaluation)
+    }
 
-        let mut stdout = BufReader::new(stdout);
-        let mut derivations = Derivations::new();
+    pub fn derivations(&self) -> Arc<Derivations> {
+        self.derivations.clone()
+    }
+
+    pub async fn next(&mut self) -> Result<Step> {
         loop {
-            match frame(&mut stdout).await {
-                Ok(Frame::Derivation { path, contents }) => {
+            match self.frame().await? {
+                Frame::Derivation { path, contents } => {
                     let derivation = Derivation::parse(&contents)
                         .wrap_err_with(|| format!("reading {path} from the evaluator"))?;
-                    derivations.insert(path, Arc::new(derivation));
+                    Arc::make_mut(&mut self.derivations).insert(path, Arc::new(derivation));
                 }
-                Ok(Frame::Answer(Answer::Evaluated { drv, outputs })) => {
-                    return Ok(Self {
-                        _child: child,
-                        stdin,
-                        stdout,
-                        derivations: Arc::new(derivations),
-                        drv,
-                        outputs,
-                    });
+                Frame::Answer(Answer::Evaluated { drv, outputs }) => {
+                    return Ok(Step::Evaluated { drv, outputs });
                 }
-                Ok(Frame::Answer(Answer::Failed { error })) => bail!("{error}"),
-                Ok(Frame::Data(_) | Frame::Answer(Answer::Exported)) => {
-                    bail!("the evaluator sent store paths before it was asked to")
-                }
-                Err(error) => {
-                    let status = child.wait().await?;
-                    let _ = logs.await;
-                    return Err(error.wrap_err(format!("the evaluator stopped with {status}")));
+                Frame::Answer(Answer::Realise { outputs }) => return Ok(Step::Realise { outputs }),
+                Frame::Answer(Answer::Failed { error }) => bail!("{error}"),
+                Frame::Answer(Answer::Closure { .. } | Answer::Exported) | Frame::Data(_) => {
+                    bail!("the evaluator answered something it was not asked")
                 }
             }
         }
     }
 
-    pub async fn store(&mut self, drvs: impl IntoIterator<Item = &DrvPath>) -> Result<()> {
-        let closure = closure(&self.derivations, drvs);
-        let missing = daemon::missing_paths(closure).await?;
+    pub async fn realised(&mut self, paths: Vec<StorePath>) -> Result<()> {
+        self.ask(&Request::Realised { paths }).await
+    }
+
+    pub async fn store(&mut self, drvs: &[DrvPath]) -> Result<()> {
+        if drvs.is_empty() {
+            return Ok(());
+        }
+        self.ask(&Request::Closure {
+            paths: drvs.to_vec(),
+        })
+        .await?;
+        let Frame::Answer(Answer::Closure { paths }) = self.frame().await? else {
+            bail!("the evaluator did not say what its derivations need");
+        };
+        let missing = daemon::missing_paths(paths).await?;
         if missing.is_empty() {
             return Ok(());
         }
         tracing::info!(paths = missing.len(), "adding evaluated paths to the store");
         let mut import = daemon::Import::start().await?;
-        send(&mut self.stdin, &Request::Export { paths: missing }).await?;
+        self.ask(&Request::Export { paths: missing }).await?;
         loop {
-            match frame(&mut self.stdout).await? {
+            match self.frame().await? {
                 Frame::Data(data) => import.write(&data).await?,
                 Frame::Answer(Answer::Exported) => return import.finish().await,
                 Frame::Answer(Answer::Failed { error }) => bail!("{error}"),
-                Frame::Answer(Answer::Evaluated { .. }) | Frame::Derivation { .. } => {
-                    bail!("the evaluator evaluated more than it was asked to")
+                Frame::Answer(
+                    Answer::Evaluated { .. } | Answer::Realise { .. } | Answer::Closure { .. },
+                )
+                | Frame::Derivation { .. } => {
+                    bail!("the evaluator answered something it was not asked")
                 }
+            }
+        }
+    }
+
+    async fn ask(&mut self, request: &Request) -> Result<()> {
+        let mut frame = Vec::new();
+        wire::write(&mut frame, wire::JSON, &[&serde_json::to_vec(request)?])?;
+        self.stdin
+            .write_all(&frame)
+            .await
+            .wrap_err("asking the evaluator")
+    }
+
+    async fn frame(&mut self) -> Result<Frame> {
+        match read_frame(&mut self.stdout).await {
+            Ok((kind, payload)) => Frame::parse(kind, payload)
+                .ok_or_else(|| eyre!("the evaluator sent an unknown frame")),
+            Err(error) => {
+                let status = self.child.wait().await?;
+                Err(error.wrap_err(format!("the evaluator stopped with {status}")))
             }
         }
     }
 }
 
-fn closure<'a>(
-    derivations: &Derivations,
-    drvs: impl IntoIterator<Item = &'a DrvPath>,
-) -> BTreeSet<StorePath> {
-    let mut found = BTreeSet::new();
-    let mut queue: Vec<DrvPath> = drvs.into_iter().cloned().collect();
-    while let Some(drv) = queue.pop() {
-        if let Some(derivation) = derivations.get(&drv)
-            && !found.contains(&drv)
-        {
-            queue.extend(derivation.input_drvs.keys().cloned());
-            found.extend(derivation.input_srcs.iter().cloned());
-        }
-        found.insert(drv);
-    }
-    found
-}
-
-async fn send(stdin: &mut ChildStdin, request: &Request) -> Result<()> {
-    let mut frame = Vec::new();
-    wire::write(&mut frame, wire::JSON, &[&serde_json::to_vec(request)?])?;
-    stdin
-        .write_all(&frame)
-        .await
-        .wrap_err("asking the evaluator")
-}
-
-async fn frame(stdout: &mut BufReader<ChildStdout>) -> Result<Frame> {
+async fn read_frame(stdout: &mut BufReader<ChildStdout>) -> Result<(u8, Vec<u8>)> {
     let kind = stdout.read_u8().await?;
     let length = usize::try_from(stdout.read_u64_le().await?)?;
     let mut payload = vec![0; length];
     stdout.read_exact(&mut payload).await?;
-    Frame::parse(kind, payload).ok_or_else(|| eyre!("the evaluator sent an unknown frame"))
+    Ok((kind, payload))
 }

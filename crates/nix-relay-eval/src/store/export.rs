@@ -66,6 +66,22 @@ impl Item<'_> {
 }
 
 impl Store<'_> {
+    pub fn closure(&self, paths: impl IntoIterator<Item = String>) -> BTreeSet<String> {
+        let items = self.items.borrow();
+        let mut found = BTreeSet::new();
+        let mut queue: Vec<String> = paths.into_iter().collect();
+        while let Some(path) = queue.pop() {
+            if found.contains(&path) {
+                continue;
+            }
+            if let Some(item) = items.get(path.as_bytes()) {
+                queue.extend(item.references.iter().cloned());
+            }
+            found.insert(path);
+        }
+        found
+    }
+
     pub fn export(&self, paths: &BTreeSet<String>, out: &mut impl Write) -> io::Result<()> {
         let items: Vec<_> = self
             .items()

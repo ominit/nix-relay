@@ -83,8 +83,7 @@ impl<'a> Eval<'a> {
         let mut contexts = Contexts::new();
         let path =
             self.coerce_to_path(slot, &mut contexts, pos, "while coercing a value to a path")?;
-        self.store.realise(self, &contexts, pos)?;
-        Ok(path)
+        self.store.realise(self, &contexts, path, pos)
     }
 
     fn resolve_file(&self, file: &[u8], pos: Pos) -> Result<Vec<u8>> {

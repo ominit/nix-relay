@@ -64,6 +64,7 @@ pub async fn run(settings: &Settings) -> Result<()> {
                 } => break (cache_url, cache_host),
                 RelayMessage::Eval { .. }
                 | RelayMessage::Plan { .. }
+                | RelayMessage::Needed { .. }
                 | RelayMessage::UploadDone { .. }
                 | RelayMessage::Build { .. }
                 | RelayMessage::Stop { .. }
@@ -103,6 +104,8 @@ pub async fn run(settings: &Settings) -> Result<()> {
         pushes: Mutex::new(HashMap::new()),
         next_push: AtomicU64::new(0),
         locates: Mutex::new(HashMap::new()),
+        needs: Mutex::new(HashMap::new()),
+        next_need: AtomicU64::new(0),
         stops: Mutex::new(HashMap::new()),
     });
 
@@ -179,6 +182,7 @@ pub async fn run(settings: &Settings) -> Result<()> {
                         }
                         RelayMessage::Missing { push, paths } => ctx.reply(push, PushReply::Missing(paths)),
                         RelayMessage::Pushed { push, error } => ctx.reply(push, PushReply::Pushed(error)),
+                        RelayMessage::Needed { need, outputs } => ctx.needed(need, outputs),
                         RelayMessage::Located { build, paths } => ctx.located(build, paths),
                         RelayMessage::Query { query, paths } => {
                             let ctx = ctx.clone();
@@ -208,6 +212,7 @@ pub async fn run(settings: &Settings) -> Result<()> {
                             uploads.remove(&build);
                             ctx.roots.release(&Roots::build_key(build));
                             ctx.located(build, Vec::new());
+                            ctx.forget_needs();
                         }
                         RelayMessage::Build { job } => {
                             tracing::info!(drv = %job.drv, "building");
