@@ -218,6 +218,16 @@ fn a_step_only_background_builds_still_want_does_not_keep_on_demand_ones_waiting
 }
 
 #[test]
+fn a_cancelled_background_step_does_not_keep_on_demand_ones_waiting() {
+    let mut s = scheduler_knowing_lights(&[]);
+    s.add_worker(1, wide_info("cache"));
+    evaluate(&mut s, 1, Priority::Background, vec![drv("heavy1", &[])]);
+    s.client_gone(1);
+    let started = evaluate(&mut s, 2, Priority::OnDemand, vec![drv("heavy2", &[])]);
+    assert_eq!(jobs(&started), [(1, path("heavy2"))]);
+}
+
+#[test]
 fn a_running_background_step_that_turns_on_demand_keeps_others_waiting() {
     let mut s = scheduler_knowing_lights(&[]);
     s.add_worker(1, wide_info("cache"));

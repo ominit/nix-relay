@@ -157,3 +157,98 @@ fn a_running_step_whose_inputs_are_planned_again_is_not_stopped() {
     let actions = s.built(1, &path("top"), built_at("/nix/store/top"));
     assert!(finished(&actions, 2).is_some());
 }
+
+fn resubmitted(workers: u64) -> Vec<Action> {
+    let mut s = scheduler();
+    for id in 1..=workers {
+        s.add_worker(id, info(if id == 1 { "cache" } else { "other" }, 1));
+    }
+    let w = evaluating(&mut s, 1);
+    let both = vec![drv("input", &[]), drv("top", &["input"])];
+    let (on, _) = jobs(&s.evaluated(w, 1, planned(both))).remove(0);
+    let actions = s.built(on, &path("input"), succeeded("input"));
+    assert_eq!(jobs(&actions).len(), 1);
+    s.client_gone(1);
+    start(&mut s, 2, &["top"])
+}
+
+#[test]
+fn a_running_step_is_picked_up_after_its_inputs_were_cached() {
+    for workers in [1, 2] {
+        let actions = resubmitted(workers);
+        assert_eq!((stops(&actions), jobs(&actions)), (vec![], vec![]));
+    }
+}
+
+#[test]
+fn a_running_content_addressed_step_is_picked_up_after_its_inputs_were_cached() {
+    let mut s = scheduler();
+    s.add_worker(1, info("cache", 1));
+    let w = evaluating(&mut s, 1);
+    let mut top = floating("top", &["built"]);
+    top.known = vec![realised("known", "/nix/store/known")];
+    s.evaluated(
+        w,
+        1,
+        plan_of("top", None, vec![floating("built", &[]), top]),
+    );
+    let actions = s.built(1, &path("built"), built_at("/nix/store/built"));
+    assert_eq!(jobs(&actions), [(1, path("top"))]);
+    s.client_gone(1);
+
+    let mut top = floating("top", &[]);
+    top.known = ["built", "known"]
+        .map(|name| realised(name, &format!("/nix/store/{name}")))
+        .to_vec();
+    let w = evaluating(&mut s, 2);
+    let actions = s.evaluated(w, 2, plan_of("top", None, vec![top]));
+    assert_eq!((stops(&actions), jobs(&actions)), (vec![], vec![]));
+}
+
+#[test]
+fn each_waiting_step_stops_only_what_it_needs() {
+    let old = ["a", "b", "c", "d", "e", "f", "g", "h"];
+    for cpu in [1, 1000] {
+        let runs: Vec<(&str, u64, u64)> = old
+            .iter()
+            .chain(&["x", "y"])
+            .map(|&n| (n, 1000, cpu))
+            .collect();
+        let mut s = scheduler_with(history(&runs));
+        s.add_worker(1, info("cache", 8));
+        assert_eq!(jobs(&start(&mut s, 1, &old)).len(), 8);
+        s.client_gone(1);
+        let stopped = stops(&start(&mut s, 2, &["x", "y"]));
+        assert_eq!(stopped.len(), 2);
+        let started = stopped
+            .iter()
+            .flat_map(|(w, drv)| jobs(&s.stopped(*w, drv)));
+        assert_eq!(
+            started.collect::<Vec<_>>(),
+            ["x", "y"].map(|n| (1, path(n)))
+        );
+    }
+}
+
+#[test]
+fn steps_that_wait_stop_cancelled_ones_on_every_machine() {
+    let mut s = scheduler();
+    s.add_worker(1, info("cache", 1));
+    s.add_worker(2, info("other", 1));
+    start(&mut s, 1, &["a", "b"]);
+    s.client_gone(1);
+    assert_eq!(stops(&start(&mut s, 2, &["c", "d"])).len(), 2);
+}
+
+#[test]
+fn a_step_that_finishes_while_it_is_being_stopped_answers_a_build_that_wants_it() {
+    let mut s = scheduler();
+    s.add_worker(1, info("cache", 1));
+    start(&mut s, 1, &["a"]);
+    s.client_gone(1);
+    assert_eq!(stops(&start(&mut s, 2, &["b"])).len(), 1);
+    start(&mut s, 3, &["a"]);
+    let actions = s.built(1, &path("a"), succeeded("a"));
+    assert!(finished(&actions, 3).is_some());
+    assert_eq!(jobs(&actions), [(1, path("b"))]);
+}

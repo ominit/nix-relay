@@ -266,7 +266,7 @@ pub struct Job {
     pub resolve: Option<Vec<Realised>>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Realised {
     pub drv: DrvPath,
     pub output: String,

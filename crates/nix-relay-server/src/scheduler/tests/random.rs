@@ -1,4 +1,5 @@
 use super::*;
+use crate::scheduler::workers::Standing;
 
 const STEPS: usize = 60;
 const OPERATIONS: usize = 400;
@@ -17,6 +18,7 @@ struct World {
     random: Random,
     steps: BTreeMap<String, PlannedDerivation>,
     made: BTreeMap<String, String>,
+    cached: BTreeSet<DrvPath>,
     evals: Vec<(WorkerId, BuildId)>,
     plans: Vec<(WorkerId, BuildId, DrvPath)>,
     running: Vec<(WorkerId, DrvPath)>,
@@ -69,6 +71,7 @@ impl World {
             random,
             steps,
             made,
+            cached: BTreeSet::new(),
             evals: Vec::new(),
             plans: Vec::new(),
             running: Vec::new(),
@@ -123,13 +126,34 @@ impl World {
         }
     }
 
-    fn plan(&self, root: &str) -> EvalResult {
+    fn output(&self, drv: &str) -> String {
+        let output = drv.trim_end_matches(".drv");
+        self.made.get(drv).map_or(output, String::as_str).to_owned()
+    }
+
+    fn plan(&mut self, root: &str) -> EvalResult {
+        let cached = if self.random.below(2) == 0 {
+            self.cached.clone()
+        } else {
+            BTreeSet::new()
+        };
         let mut derivations = BTreeMap::new();
         let mut queue = vec![root.to_owned()];
         while let Some(drv) = queue.pop() {
             if let Some(step) = self.steps.get(&drv) {
-                queue.extend(step.inputs.keys().cloned());
-                derivations.insert(drv, step.clone());
+                let mut step = step.clone();
+                for input in step.inputs.keys().filter(|input| cached.contains(*input)) {
+                    step.known.push(Realised {
+                        drv: input.clone(),
+                        output: "out".to_owned(),
+                        path: self.output(input),
+                    });
+                }
+                step.inputs
+                    .retain(|input, wanted| !cached.contains(input) || !wanted.dynamic.is_empty());
+                let planned = step.inputs.keys().filter(|input| !cached.contains(*input));
+                queue.extend(planned.cloned());
+                derivations.insert(drv, step);
             }
         }
         let output = PlannedOutput {
@@ -203,17 +227,18 @@ impl World {
                 }),
             2 => self.pick(|world| &mut world.stopping).map(|(worker, drv)| {
                 if self.random.below(3) == 0 {
-                    self.s.built(worker, &drv, succeeded("late"))
+                    self.cached.insert(drv.clone());
+                    self.s.built(worker, &drv, built_at(&self.output(&drv)))
                 } else {
                     self.s.stopped(worker, &drv)
                 }
             }),
             _ => self.pick(|world| &mut world.running).map(|(worker, drv)| {
-                let output = drv.trim_end_matches(".drv").to_owned();
                 let result = if fails {
                     BuildResult::Failed { error }
                 } else {
-                    built_at(self.made.get(&drv).unwrap_or(&output))
+                    self.cached.insert(drv.clone());
+                    built_at(&self.output(&drv))
                 };
                 self.s.built(worker, &drv, result)
             }),
@@ -272,6 +297,8 @@ impl World {
                 ready.insert(node.urgency());
                 for (id, worker) in self.s.builders(node) {
                     assert!(!worker.running.is_empty(), "{drv} waits for idle {id}");
+                    let same = worker.running.get(drv);
+                    assert!(same.is_none_or(|running| running.standing == Standing::Stopping));
                 }
             }
         }

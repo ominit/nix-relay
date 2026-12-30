@@ -445,8 +445,12 @@ impl Scheduler {
     }
 
     pub fn built(&mut self, worker: WorkerId, drv: &str, result: BuildResult) -> Vec<Action> {
-        if let Some(w) = self.workers.get_mut(&worker)
-            && w.running.remove(drv).is_some()
+        let ran = self
+            .workers
+            .get_mut(&worker)
+            .and_then(|w| w.running.remove(drv));
+        if ran.is_some()
+            && let Some(w) = self.workers.get(&worker)
             && let BuildResult::Succeeded {
                 usage: Some(usage), ..
             } = &result
@@ -466,6 +470,14 @@ impl Scheduler {
         let Some(node) = self.nodes.get_mut(drv) else {
             return self.dispatch();
         };
+        if node.state == NodeState::Ready
+            && matches!(result, BuildResult::Succeeded { .. })
+            && ran.is_some_and(|ran| ran.does_the_work_of(node))
+        {
+            self.ready.remove(&node.urgency());
+            self.notes.push(Note::Dropped(drv.to_owned()));
+            node.state = NodeState::Running(worker);
+        }
         if node.state != NodeState::Running(worker) {
             return self.dispatch();
         }
