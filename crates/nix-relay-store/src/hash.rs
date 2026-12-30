@@ -74,6 +74,16 @@ impl Algorithm {
     }
 }
 
+impl std::str::FromStr for Algorithm {
+    type Err = color_eyre::Report;
+
+    fn from_str(name: &str) -> Result<Self> {
+        Self::parse(name).ok_or_else(|| eyre!(
+            "unknown hash algorithm '{name}', expect 'blake3', 'md5', 'sha1', 'sha256', or 'sha512'"
+        ))
+    }
+}
+
 pub enum Hasher {
     Blake3(Box<blake3::Hasher>),
     Md5(Md5),
@@ -137,8 +147,7 @@ impl Digest {
             ),
             (None, Some(algorithm)) => algorithm,
             (Some(prefix), expected) => {
-                let found = Algorithm::parse(prefix)
-                    .ok_or_else(|| eyre!("unknown hash algorithm '{prefix}'"))?;
+                let found = prefix.parse::<Algorithm>()?;
                 if let Some(expected) = expected
                     && expected != found
                 {
@@ -148,22 +157,28 @@ impl Digest {
             }
         };
         let size = algorithm.size();
-        let bytes = if !sri && rest.len() == size * 2 {
-            decode_hex(rest)
-        } else if !sri && rest.len() == nix32_len(size) {
-            decode_nix32(rest, size)
-        } else if sri || rest.len() == base64_len(size) {
-            decode_base64(rest)
+        let (encoding, bytes) = if sri {
+            ("SRI", decode_base64(rest))
+        } else if rest.len() == size * 2 {
+            ("base16", decode_hex(rest))
+        } else if rest.len() == nix32_len(size) {
+            ("nix32", decode_nix32(rest, size))
+        } else if rest.len() == base64_len(size) {
+            ("Base64", decode_base64(rest))
         } else {
             bail!(
                 "hash '{rest}' has wrong length for hash algorithm '{}'",
                 algorithm.name()
             );
         };
-        match bytes {
-            Some(bytes) if bytes.len() == size => Ok(Self { algorithm, bytes }),
-            _ => bail!("invalid {} hash '{text}'", algorithm.name()),
+        let bytes = bytes.unwrap_or_default();
+        if bytes.len() != size {
+            bail!(
+                "invalid {encoding} hash '{rest}', length {} != expected length {size}",
+                bytes.len()
+            );
         }
+        Ok(Self { algorithm, bytes })
     }
 
     pub fn base16(&self) -> String {
@@ -247,8 +262,8 @@ fn decode_nix32(text: &str, size: usize) -> Option<Vec<u8>> {
         *bytes.get_mut(bit / 8)? |= low;
         match bytes.get_mut(bit / 8 + 1) {
             Some(byte) => *byte |= high,
-            None if high == 0 => {}
-            None => return None,
+            None if high != 0 => bytes.push(high),
+            None => {}
         }
     }
     Some(bytes)

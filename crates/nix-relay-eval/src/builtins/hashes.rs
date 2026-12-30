@@ -15,9 +15,9 @@ prims! {
 
 fn algorithm(name: &[u8], pos: Pos) -> Result<Algorithm> {
     let name = String::from_utf8_lossy(name);
-    let algo = Algorithm::parse(&name).ok_or_else(|| Error::eval(pos, format!(
-        "unknown hash algorithm '{name}', expect 'blake3', 'md5', 'sha1', 'sha256', or 'sha512'"
-    )))?;
+    let algo = name
+        .parse::<Algorithm>()
+        .map_err(|error| Error::eval(pos, error.to_string()))?;
     check_algorithm(algo, pos)
 }
 
