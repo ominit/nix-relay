@@ -1,4 +1,4 @@
-use std::{collections::BTreeSet, error::Error, path::Path};
+use std::{collections::BTreeSet, error::Error, path::Path, sync::Arc};
 
 use axum::{
     Router,
@@ -74,7 +74,7 @@ async fn plan(content_addressed: bool, cached: bool) -> Result<usize, Box<dyn Er
     let root = write_derivations(store.path(), content_addressed)?;
     let planner = planner(store.path(), cached).await?;
     let roots = vec![(root, BTreeSet::from(["out".to_owned()]))];
-    let plan = section_async(planner.plan(roots, &NoLocator)).await?;
+    let plan = section_async(planner.plan(roots, Arc::default(), &NoLocator)).await?;
     Ok(plan.derivations.len())
 }
 

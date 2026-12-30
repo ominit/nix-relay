@@ -10,6 +10,8 @@ use nix_relay_protocol::{InputOutputs, Plan, PlannedDerivation, PlannedOutput, R
 pub use self::caches::{Caches, cache_urls};
 use self::walk::Walk;
 
+use crate::evaluator::Derivations;
+
 mod caches;
 mod walk;
 
@@ -48,11 +50,17 @@ impl Planner {
         if !self.caches.fetch(&drv).await {
             bail!("{drv} is in no cache");
         }
-        self.plan(vec![(drv, outputs)], &NoLocator).await
+        self.plan(vec![(drv, outputs)], Arc::default(), &NoLocator)
+            .await
     }
 
-    pub async fn plan(&self, roots: Roots, locator: &(impl Locator + Sync)) -> Result<Plan> {
-        let walk = Arc::new(Walk::new(self.caches.clone()));
+    pub async fn plan(
+        &self,
+        roots: Roots,
+        evaluated: Arc<Derivations>,
+        locator: &(impl Locator + Sync),
+    ) -> Result<Plan> {
+        let walk = Arc::new(Walk::new(self.caches.clone(), evaluated));
         let mut outputs = BTreeMap::new();
         for (drv, names) in &roots {
             let derivation = walk.derivation(drv).await?;

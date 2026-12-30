@@ -1,7 +1,7 @@
 use std::{collections::BTreeSet, process::Stdio};
 
 use color_eyre::eyre::{Result, WrapErr, bail, ensure};
-use nix_relay_protocol::Realised;
+use nix_relay_protocol::{Realised, StorePath};
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader},
     process::{Child, ChildStdin, ChildStdout},
@@ -17,6 +17,8 @@ const PROTOCOL: u64 = (1 << 8) | 38;
 const REALISATION_WITH_PATH: &str = "realisation-with-path-not-hash";
 
 const ADD_TO_STORE: u64 = 7;
+const QUERY_VALID_PATHS: u64 = 31;
+const ADD_MULTIPLE_TO_STORE: u64 = 44;
 const REGISTER_DRV_OUTPUT: u64 = 42;
 const QUERY_REALISATION: u64 = 43;
 
@@ -73,6 +75,45 @@ pub async fn forget_collected(drv: &str, outputs: &[String]) -> Result<()> {
         daemon.forget_collected(drv, output).await;
     }
     Ok(())
+}
+
+pub async fn missing_paths(mut paths: BTreeSet<StorePath>) -> Result<BTreeSet<StorePath>> {
+    let mut daemon = Daemon::connect().await?;
+    let mut request = Request::new(QUERY_VALID_PATHS);
+    request.strings(&paths);
+    request.number(0);
+    daemon.send(request).await?;
+    for _ in 0..daemon.number().await? {
+        paths.remove(&daemon.string().await?);
+    }
+    Ok(paths)
+}
+
+pub struct Import(Daemon<BufReader<ChildStdout>, ChildStdin>);
+
+impl Import {
+    pub async fn start() -> Result<Self> {
+        let mut daemon = Daemon::connect().await?;
+        let mut request = Request::new(ADD_MULTIPLE_TO_STORE);
+        request.number(0);
+        request.number(1);
+        daemon.write(request).await?;
+        Ok(Self(daemon))
+    }
+
+    pub async fn write(&mut self, data: &[u8]) -> Result<()> {
+        if !data.is_empty() {
+            self.0.stdin.write_u64_le(data.len() as u64).await?;
+            self.0.stdin.write_all(data).await?;
+        }
+        Ok(())
+    }
+
+    pub async fn finish(mut self) -> Result<()> {
+        self.0.stdin.write_u64_le(0).await?;
+        self.0.stdin.flush().await?;
+        self.0.finish_logs().await
+    }
 }
 
 struct Request(Vec<u8>);

@@ -11,26 +11,32 @@ use futures_util::{
 use nix_relay_protocol::{InputOutputs, Realised};
 
 use super::Caches;
+use crate::evaluator::Derivations;
 use nix_relay_store::drv::Derivation;
 
 type Known = Result<Arc<BTreeMap<String, String>>, Arc<str>>;
 
 pub struct Walk {
     caches: Arc<Caches>,
+    evaluated: Arc<Derivations>,
     drvs: Mutex<HashMap<String, Arc<Derivation>>>,
     outputs: Mutex<HashMap<String, Shared<BoxFuture<'static, Known>>>>,
 }
 
 impl Walk {
-    pub fn new(caches: Arc<Caches>) -> Self {
+    pub fn new(caches: Arc<Caches>, evaluated: Arc<Derivations>) -> Self {
         Self {
             caches,
+            evaluated,
             drvs: Mutex::default(),
             outputs: Mutex::default(),
         }
     }
 
     pub async fn derivation(&self, path: &str) -> Result<Arc<Derivation>> {
+        if let Some(derivation) = self.evaluated.get(path) {
+            return Ok(derivation.clone());
+        }
         if let Some(derivation) = self
             .drvs
             .lock()

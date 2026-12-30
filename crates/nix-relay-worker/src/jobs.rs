@@ -2,7 +2,7 @@ use std::{
     collections::{BTreeSet, HashMap, HashSet},
     process::Stdio,
     sync::{
-        Mutex,
+        Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
 };
@@ -18,7 +18,9 @@ use tokio::{
 };
 
 use crate::{
-    daemon, flake,
+    daemon,
+    evaluator::{Evaluation, Language},
+    flake,
     nix::{self, Outbox},
     plan::{self, Locator, Planner},
     roots::Roots,
@@ -36,6 +38,7 @@ pub struct Context {
     pub out: Outbox,
     pub cache_url: String,
     pub cache_host: bool,
+    pub language: Language,
     pub planner: Planner,
     pub roots: Roots,
     pub pushes: Mutex<HashMap<PushId, mpsc::Sender<PushReply>>>,
@@ -284,6 +287,52 @@ impl Context {
             &stored,
         );
 
+        let locate = Locate { ctx: self, build };
+        let plan = match Evaluation::run(
+            &self.out,
+            build,
+            &self.language,
+            &expr,
+            outputs.as_deref(),
+        )
+        .await
+        {
+            Ok(mut evaluation) => {
+                let roots = vec![(evaluation.drv.clone(), evaluation.outputs.clone())];
+                let plan = self
+                    .planner
+                    .plan(roots, evaluation.derivations.clone(), &locate)
+                    .await?;
+                let drvs: Vec<DrvPath> = plan.derivations.iter().map(|d| d.drv.clone()).collect();
+                self.roots.protect(&key, &drvs);
+                evaluation
+                    .store(&drvs)
+                    .await
+                    .wrap_err("adding the derivations to the store")?;
+                plan
+            }
+            Err(error) => {
+                let roots = self.evaluate_with_nix(build, &expr, outputs).await?;
+                tracing::warn!("Nix evaluated what our evaluator could not: {error:#}");
+                self.roots.protect(&key, roots.iter().map(|(drv, _)| drv));
+                self.planner.plan(roots, Arc::default(), &locate).await?
+            }
+        };
+        if !self.cache_host && !plan.derivations.is_empty() {
+            let derivations: Vec<String> = plan.derivations.iter().map(|d| d.drv.clone()).collect();
+            self.push(&derivations, Vec::new())
+                .await
+                .wrap_err("pushing derivations to the cache host")?;
+        }
+        Ok(plan)
+    }
+
+    async fn evaluate_with_nix(
+        &self,
+        build: BuildId,
+        expr: &str,
+        outputs: Option<String>,
+    ) -> Result<plan::Roots> {
         let mut command = nix::command("nix");
         command.args([
             "build",
@@ -294,7 +343,7 @@ impl Context {
             "substitute",
             "false",
             "--expr",
-            &expr,
+            expr,
         ]);
         if let Some(outputs) = outputs {
             command.arg(format!("^{outputs}"));
@@ -303,20 +352,7 @@ impl Context {
             (!is_dry_run_summary(&line)).then_some(WorkerMessage::EvalLog { build, line })
         })
         .await?;
-        let roots = plan::roots(&String::from_utf8_lossy(&stdout))?;
-        self.roots.protect(&key, roots.iter().map(|(drv, _)| drv));
-        let plan = self
-            .planner
-            .plan(roots, &Locate { ctx: self, build })
-            .await?;
-
-        if !self.cache_host && !plan.derivations.is_empty() {
-            let derivations: Vec<String> = plan.derivations.iter().map(|d| d.drv.clone()).collect();
-            self.push(&derivations, Vec::new())
-                .await
-                .wrap_err("pushing derivations to the cache host")?;
-        }
-        Ok(plan)
+        plan::roots(&String::from_utf8_lossy(&stdout))
     }
 
     async fn import(&self, upload: mpsc::Receiver<Vec<u8>>) -> Result<()> {

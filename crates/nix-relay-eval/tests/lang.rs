@@ -142,6 +142,7 @@ fn settings(dir: &Path, name: &str) -> Settings {
         search_path,
         log: Box::new(|_| {}),
         ask_nix: Box::new(|_| Err("Nix delegation disabled in language tests".to_owned())),
+        created: Box::new(|_, _| ()),
     }
 }
 

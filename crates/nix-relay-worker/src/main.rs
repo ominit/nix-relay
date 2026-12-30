@@ -6,6 +6,7 @@ use nix_relay_protocol::{WorkerInfo, hostname, machine_id};
 use tracing_subscriber::EnvFilter;
 
 use nix_relay_worker::{
+    evaluator::child,
     nix,
     session::{self, Settings},
 };
@@ -22,9 +23,19 @@ struct Args {
     gc_roots: Option<PathBuf>,
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
     color_eyre::install()?;
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == child::COMMAND)
+    {
+        return child::run();
+    }
+    work()
+}
+
+#[tokio::main]
+async fn work() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
         .with_writer(std::io::stderr)

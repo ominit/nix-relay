@@ -15,6 +15,7 @@ base64 = { workspace = true }
 clap = { workspace = true }
 color-eyre = { workspace = true }
 futures-util = { workspace = true }
+nix-relay-eval = { workspace = true }
 nix-relay-protocol = { workspace = true }
 nix-relay-store = { workspace = true }
 reqwest = { workspace = true }

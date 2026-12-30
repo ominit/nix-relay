@@ -1,6 +1,6 @@
 use std::{
     cell::RefCell,
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeSet, HashMap},
     fs,
     path::PathBuf,
     process::Command,
@@ -21,8 +21,8 @@ use crate::{
 };
 
 mod copy;
+mod export;
 mod files;
-mod import;
 
 pub(crate) use copy::Request;
 pub(crate) use files::{os, store_root};
@@ -49,7 +49,8 @@ pub type Realise<'a> = dyn Fn(&Eval<'a>, &[Context<'a>], Pos) -> Result<()> + 'a
 
 #[derive(Default)]
 pub struct Store<'a> {
-    items: RefCell<BTreeMap<&'a [u8], Rc<Item<'a>>>>,
+    items: RefCell<HashMap<&'a [u8], Rc<Item<'a>>>>,
+    order: RefCell<Vec<Rc<Item<'a>>>>,
     copies: RefCell<HashMap<copy::Key, Rc<Item<'a>>>>,
     external_refs: RefCell<HashMap<Vec<u8>, BTreeSet<String>>>,
     realise: Option<Box<Realise<'a>>>,
@@ -64,15 +65,18 @@ impl<'a> Store<'a> {
     }
 
     pub fn items(&self) -> Vec<Rc<Item<'a>>> {
-        self.items.borrow().values().cloned().collect()
+        self.order.borrow().clone()
     }
 
     fn record(&self, item: Item<'a>) -> Rc<Item<'a>> {
-        self.items
-            .borrow_mut()
-            .entry(item.path)
-            .or_insert_with(|| Rc::new(item))
-            .clone()
+        let mut items = self.items.borrow_mut();
+        if let Some(known) = items.get(item.path) {
+            return known.clone();
+        }
+        let item = Rc::new(item);
+        items.insert(item.path, item.clone());
+        self.order.borrow_mut().push(item.clone());
+        item
     }
 
     pub fn add_text(

@@ -40,7 +40,7 @@ struct Draft<'a> {
     method: Option<Method>,
 }
 
-fn utf8(text: &[u8], pos: Pos) -> Result<String> {
+pub(crate) fn utf8(text: &[u8], pos: Pos) -> Result<String> {
     String::from_utf8(text.to_vec()).map_err(|error| {
         Error::eval(
             pos,
@@ -61,13 +61,7 @@ impl<'a> Derivations<'a> {
         self.created.borrow().get(path).cloned()
     }
 
-    pub fn paths(&self) -> Vec<&'a [u8]> {
-        let mut paths: Vec<_> = self.created.borrow().keys().copied().collect();
-        paths.sort_unstable();
-        paths
-    }
-
-    fn read(&self, path: &str) -> color_eyre::Result<Rc<Derivation>> {
+    pub(crate) fn read(&self, path: &str) -> color_eyre::Result<Rc<Derivation>> {
         if let Some(drv) = self.created(path.as_bytes()) {
             return Ok(drv);
         }
@@ -439,14 +433,14 @@ impl<'a> Eval<'a> {
             .chain(&drv.input_srcs)
             .cloned()
             .collect();
-        let path = self.store.add_text(
-            self,
-            &format!("{name}.drv"),
-            &drv.contents(),
-            &references,
-            pos,
-        )?;
+        let contents = drv.contents();
+        let path =
+            self.store
+                .add_text(self, &format!("{name}.drv"), &contents, &references, pos)?;
         let shown = utf8(path, pos)?;
+        if self.derivations.created(path).is_none() {
+            (self.settings.created)(&shown, &contents);
+        }
         if !self.derivations.masked.borrow().contains_key(&shown) {
             let masked = drv
                 .masked(|input| self.derivations.masked(input))

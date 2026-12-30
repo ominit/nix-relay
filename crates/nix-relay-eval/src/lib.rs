@@ -3,6 +3,7 @@ mod bind;
 mod builtins;
 pub mod error;
 pub mod eval;
+pub mod installable;
 mod instantiate;
 mod ir;
 mod json;

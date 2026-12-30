@@ -76,6 +76,7 @@ overflow-checks = true
 
 [workspace.dependencies]
 baseline-perf = { git = "https://github.com/ominit/baseline", rev = "c4dfe07ccf20f8b6ff89cb1fe4ad7c6c7c45a55c", version = "0.1.0" }
+nix-relay-eval = { path = "crates/nix-relay-eval" }
 nix-relay-protocol = { path = "crates/nix-relay-protocol" }
 nix-relay-server = { path = "crates/nix-relay-server" }
 nix-relay-store = { path = "crates/nix-relay-store" }

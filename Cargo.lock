@@ -1237,6 +1237,7 @@ dependencies = [
  "clap",
  "color-eyre",
  "futures-util",
+ "nix-relay-eval",
  "nix-relay-protocol",
  "nix-relay-store",
  "reqwest",

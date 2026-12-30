@@ -21,6 +21,7 @@ use tokio_tungstenite::{
 };
 
 use crate::{
+    evaluator::Language,
     jobs::{Context, PushReply},
     nix::{self, Outbox, Outgoing},
     plan::{Caches, Planner, cache_urls},
@@ -97,6 +98,7 @@ pub async fn run(settings: &Settings) -> Result<()> {
         planner: Planner::new(caches),
         cache_url,
         cache_host,
+        language: Language::detect().await?,
         roots: Roots::new(settings.gc_roots.clone()),
         pushes: Mutex::new(HashMap::new()),
         next_push: AtomicU64::new(0),

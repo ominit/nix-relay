@@ -38,6 +38,7 @@ fn run(args: &[std::ffi::OsString]) -> bool {
                 Err(String::from_utf8_lossy(&output.stderr).into_owned())
             }
         }),
+        created: Box::new(|_, _| ()),
     };
     let eval = match Eval::new(&arena, settings, Store::default()) {
         Ok(eval) => eval,
@@ -55,17 +56,7 @@ fn run(args: &[std::ffi::OsString]) -> bool {
 }
 
 fn fail(eval: Option<&Eval<'_>>, error: &Error) -> bool {
-    let at = eval
-        .and_then(|eval| eval.sources.locate(error.pos))
-        .map(|location| format!(" at {location}"))
-        .unwrap_or_default();
-    let _ = writeln!(std::io::stderr(), "error: {error}{at}");
-    for (pos, message) in &error.trace {
-        let at = eval
-            .and_then(|eval| eval.sources.locate(*pos))
-            .map(|location| format!(" at {location}"))
-            .unwrap_or_default();
-        let _ = writeln!(std::io::stderr(), "  … {message}{at}");
-    }
+    let shown = eval.map_or_else(|| error.to_string(), |eval| eval.describe(error));
+    let _ = writeln!(std::io::stderr(), "error: {shown}");
     false
 }

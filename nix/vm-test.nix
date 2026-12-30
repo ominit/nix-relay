@@ -315,6 +315,10 @@
             local = client.succeed("cd /root/proj && nix eval --raw .#rev.outPath").strip()
             assert client.succeed("readlink /root/proj/result").strip() == local
             client.succeed("grep -q -- '-dirty$' /root/proj/result")
+
+        with subtest("no evaluation fell back to Nix"):
+            for worker in [cachehost, builder]:
+                worker.fail("journalctl -u nix-relay-worker | grep 'Nix evaluated what our evaluator could not'")
       '';
     };
   };

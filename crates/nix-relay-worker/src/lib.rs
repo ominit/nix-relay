@@ -1,4 +1,5 @@
 mod daemon;
+pub mod evaluator;
 mod flake;
 mod jobs;
 pub mod nix;

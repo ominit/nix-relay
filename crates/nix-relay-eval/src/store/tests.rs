@@ -23,6 +23,7 @@ fn settings(pure: bool) -> Settings {
         search_path: Vec::new(),
         log: Box::new(|_| ()),
         ask_nix: Box::new(|_| Err("unexpected call to Nix".into())),
+        created: Box::new(|_, _| ()),
     }
 }
 
