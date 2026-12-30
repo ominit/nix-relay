@@ -29,6 +29,10 @@ impl Roots {
         }
     }
 
+    pub fn writable_dir(&self) -> PathBuf {
+        self.dir.clone().unwrap_or_else(std::env::temp_dir)
+    }
+
     pub fn build_key(build: BuildId) -> String {
         format!("builds/{build}")
     }

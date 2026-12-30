@@ -7,6 +7,7 @@ mod realise;
 mod roots;
 mod sample;
 mod session;
+mod spool;
 mod trust;
 
 use std::{io::IsTerminal, path::PathBuf, time::Duration};

@@ -11,10 +11,10 @@
       imports = [self.nixosModules.default];
       nix.enable = true;
       nix.settings = {
-        experimental-features = ["nix-command" "flakes" "ca-derivations" "dynamic-derivations" "impure-derivations"];
         flake-registry = "";
         trusted-public-keys = lib.mkForce [cachePublicKey];
       };
+      nix.extraOptions = "experimental-features = nix-command flakes ca-derivations dynamic-derivations impure-derivations";
       networking.firewall.enable = false;
       virtualisation.memorySize = 1024;
       # nixpkgs builds regInfo's path with baseNameOf, which keeps the /nix/store prefix

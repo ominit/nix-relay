@@ -14,7 +14,7 @@ use nix_relay_protocol::{
 };
 use serde_json::{Map, Value, json};
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::AsyncReadExt,
     sync::{mpsc, oneshot},
 };
 
@@ -23,6 +23,7 @@ use crate::{
     nix::{self, Outbox},
     plan::{self, Locator, Planner},
     roots::Roots,
+    spool,
 };
 
 const CHUNK: usize = 256 * 1024;
@@ -211,7 +212,7 @@ impl Context {
                 })
                 .await?;
             if any {
-                import(data).await?;
+                self.import(data).await?;
             }
             Ok::<_, color_eyre::Report>(())
         }
@@ -286,7 +287,7 @@ impl Context {
                     paths: missing,
                 })
                 .await?;
-            import(upload).await?;
+            self.import(upload).await?;
         }
 
         let mut command = nix::command("nix");
@@ -323,6 +324,23 @@ impl Context {
         }
         Ok(plan)
     }
+
+    async fn import(&self, upload: mpsc::Receiver<Vec<u8>>) -> Result<()> {
+        let mut child = nix::command("nix-store")
+            .arg("--import")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .wrap_err("starting nix-store --import")?;
+        if let Some(mut stdin) = child.stdin.take() {
+            spool::forward(upload, &self.roots.writable_dir(), &mut stdin).await?;
+        }
+        let status = child.wait().await?;
+        if !status.success() {
+            bail!("nix-store --import failed with {status}");
+        }
+        Ok(())
+    }
 }
 
 fn flake_expr(
@@ -344,26 +362,6 @@ fn flake_expr(
         include_str!("eval.nix"),
         nix_string(&args.to_string())
     )
-}
-
-async fn import(mut upload: mpsc::Receiver<Vec<u8>>) -> Result<()> {
-    let mut child = nix::command("nix-store")
-        .arg("--import")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .spawn()
-        .wrap_err("starting nix-store --import")?;
-    if let Some(mut stdin) = child.stdin.take() {
-        while let Some(chunk) = upload.recv().await {
-            stdin.write_all(&chunk).await?;
-        }
-        stdin.shutdown().await?;
-    }
-    let status = child.wait().await?;
-    if !status.success() {
-        bail!("nix-store --import failed with {status}");
-    }
-    Ok(())
 }
 
 fn pushed(error: Option<String>) -> Result<()> {

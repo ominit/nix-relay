@@ -85,7 +85,7 @@
 
         (lib.mkIf cfg.worker.enable {
           nix.settings.use-cgroups = lib.mkDefault true;
-          nix.extraOptions = lib.mkIf config.nix.settings.use-cgroups "extra-experimental-features = cgroups";
+          nix.extraOptions = lib.mkIf config.nix.settings.use-cgroups (lib.mkAfter "extra-experimental-features = cgroups");
 
           systemd.services.nix-daemon.serviceConfig.Delegate = lib.mkIf config.nix.settings.use-cgroups (lib.mkDefault "memory io");
 
