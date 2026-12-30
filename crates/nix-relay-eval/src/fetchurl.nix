@@ -1,4 +1,5 @@
 {
+  system ? "",
   url,
   name ? builtins.baseNameOf (builtins.toString url),
   executable ? false,
