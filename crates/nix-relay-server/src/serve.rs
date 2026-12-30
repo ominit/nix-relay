@@ -11,6 +11,7 @@ use axum::{
     extract::{State, WebSocketUpgrade},
     response::Response,
     routing::get,
+    serve::ListenerExt,
 };
 use color_eyre::eyre::Result;
 use nix_relay_protocol::MAX_MESSAGE;
@@ -58,6 +59,11 @@ pub async fn serve(
         .route("/worker", get(worker))
         .route("/client", get(client))
         .with_state(AppState { events, ids });
+    let listener = listener.tap_io(|connection| {
+        if let Err(error) = connection.set_nodelay(true) {
+            tracing::warn!(%error, "could not turn off delayed sending");
+        }
+    });
     axum::serve(listener, app).await?;
     Ok(())
 }

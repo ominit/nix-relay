@@ -16,7 +16,7 @@ use tokio::{
 };
 use tokio_tungstenite::{
     connect_async_with_config,
-    tungstenite::{Message, protocol::WebSocketConfig},
+    tungstenite::{self, Message, protocol::WebSocketConfig},
 };
 
 use crate::{
@@ -42,7 +42,7 @@ pub async fn run(settings: &Settings) -> Result<()> {
     let config = WebSocketConfig::default()
         .max_message_size(Some(MAX_MESSAGE))
         .max_frame_size(Some(MAX_MESSAGE));
-    let (ws, _) = connect_async_with_config(url.as_str(), Some(config), false)
+    let (ws, _) = connect_async_with_config(url.as_str(), Some(config), true)
         .await
         .wrap_err_with(|| format!("connecting to {url}"))?;
     let (mut sink, mut stream) = ws.split();
@@ -105,21 +105,15 @@ pub async fn run(settings: &Settings) -> Result<()> {
     });
 
     let writer = tokio::spawn(async move {
-        while let Some(outgoing) = outgoing.recv().await {
-            let message = match outgoing {
-                Outgoing::Message(message) => match serde_json::to_string(&message) {
-                    Ok(text) => Message::Text(text.into()),
-                    Err(error) => {
-                        tracing::error!(%error, "failed to serialize message");
-                        continue;
-                    }
-                },
-                Outgoing::Frame(frame) => Message::Binary(frame.into()),
-            };
-            if sink.send(message).await.is_err() {
-                break;
+        while let Some(waiting) = outgoing.recv().await {
+            if let Some(message) = encode(waiting) {
+                sink.feed(message).await?;
+            }
+            if outgoing.is_empty() {
+                sink.flush().await?;
             }
         }
+        Ok::<_, tungstenite::Error>(())
     });
 
     let mut tasks = JoinSet::new();
@@ -259,4 +253,17 @@ pub async fn run(settings: &Settings) -> Result<()> {
     tasks.abort_all();
     writer.abort();
     result
+}
+
+fn encode(outgoing: Outgoing) -> Option<Message> {
+    match outgoing {
+        Outgoing::Message(message) => match serde_json::to_string(&message) {
+            Ok(text) => Some(Message::Text(text.into())),
+            Err(error) => {
+                tracing::error!(%error, "failed to serialize message");
+                None
+            }
+        },
+        Outgoing::Frame(frame) => Some(Message::Binary(frame.into())),
+    }
 }

@@ -1,10 +1,7 @@
 use std::time::Duration;
 
 use axum::extract::ws::{Message, WebSocket};
-use futures_util::{
-    SinkExt, StreamExt,
-    stream::{SplitSink, SplitStream},
-};
+use futures_util::{Sink, SinkExt, StreamExt, stream::SplitStream};
 use nix_relay_protocol::{BuildId, VERSION, WorkerMessage};
 use serde::{Serialize, de::DeserializeOwned};
 use tokio::sync::mpsc;
@@ -148,20 +145,27 @@ async fn next_text<T: DeserializeOwned>(stream: &mut SplitStream<WebSocket>) -> 
     }
 }
 
-async fn write(mut sink: SplitSink<WebSocket, Message>, mut rx: mpsc::Receiver<Outgoing>) {
+async fn write<E>(
+    mut sink: impl Sink<Message, Error = E> + Unpin,
+    mut rx: mpsc::Receiver<Outgoing>,
+) {
     let mut ping = tokio::time::interval(PING_INTERVAL);
     loop {
         let message = tokio::select! {
+            biased;
+            _ = ping.tick() => Message::Ping(Vec::new().into()),
             outgoing = rx.recv() => match outgoing {
                 Some(Outgoing::Text(text)) => Message::Text(text.into()),
                 Some(Outgoing::Binary(data)) => Message::Binary(data.into()),
                 None => break,
             },
-            _ = ping.tick() => Message::Ping(Vec::new().into()),
         };
-        if sink.send(message).await.is_err() {
+        if sink.feed(message).await.is_err() || (rx.is_empty() && sink.flush().await.is_err()) {
             break;
         }
     }
     let _ = sink.close().await;
 }
+
+#[cfg(test)]
+mod tests;

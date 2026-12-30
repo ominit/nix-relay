@@ -23,7 +23,7 @@ pub async fn remote(relay: &str, priority: Priority, request: BuildRequest) -> R
     let config = WebSocketConfig::default()
         .max_message_size(Some(MAX_MESSAGE))
         .max_frame_size(Some(MAX_MESSAGE));
-    let (ws, _) = connect_async_with_config(url.as_str(), Some(config), false)
+    let (ws, _) = connect_async_with_config(url.as_str(), Some(config), true)
         .await
         .wrap_err_with(|| format!("connecting to {url}"))?;
     let (mut sink, mut stream) = ws.split();
