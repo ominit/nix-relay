@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     sync::{Arc, Mutex, PoisonError},
 };
 
@@ -8,33 +8,41 @@ use futures_util::{
     FutureExt,
     future::{BoxFuture, Shared, try_join_all},
 };
-use nix_relay_protocol::{InputOutputs, Realised};
+use nix_relay_protocol::{InputOutputs, Realised, StorePath};
 
 use super::Caches;
 use crate::evaluator::Derivations;
 use nix_relay_store::drv::Derivation;
 
-type Known = Result<Arc<BTreeMap<String, String>>, Arc<str>>;
+type Outputs = Result<Arc<BTreeMap<String, String>>, Arc<str>>;
+
+#[derive(Default, Clone)]
+pub struct Known {
+    pub derivations: Arc<Derivations>,
+    pub stored: Arc<HashSet<StorePath>>,
+}
 
 pub struct Walk {
     caches: Arc<Caches>,
-    evaluated: Arc<Derivations>,
+    known: Known,
+    available: Mutex<HashMap<StorePath, Shared<BoxFuture<'static, bool>>>>,
     drvs: Mutex<HashMap<String, Arc<Derivation>>>,
-    outputs: Mutex<HashMap<String, Shared<BoxFuture<'static, Known>>>>,
+    outputs: Mutex<HashMap<String, Shared<BoxFuture<'static, Outputs>>>>,
 }
 
 impl Walk {
-    pub fn new(caches: Arc<Caches>, evaluated: Arc<Derivations>) -> Self {
+    pub fn new(caches: Arc<Caches>, known: Known) -> Self {
         Self {
             caches,
-            evaluated,
+            known,
+            available: Mutex::default(),
             drvs: Mutex::default(),
             outputs: Mutex::default(),
         }
     }
 
     pub async fn derivation(&self, path: &str) -> Result<Arc<Derivation>> {
-        if let Some(derivation) = self.evaluated.get(path) {
+        if let Some(derivation) = self.known.derivations.get(path) {
             return Ok(derivation.clone());
         }
         if let Some(derivation) = self
@@ -53,13 +61,41 @@ impl Walk {
         Ok(derivation)
     }
 
+    pub fn available(&self, path: &str) -> Shared<BoxFuture<'static, bool>> {
+        self.available
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(path.to_owned())
+            .or_insert_with(|| {
+                if self.known.stored.contains(path) {
+                    return std::future::ready(true).boxed().shared();
+                }
+                let caches = self.caches.clone();
+                let path = path.to_owned();
+                let lookup = tokio::spawn(async move { caches.available(&path).await });
+                async move { lookup.await.unwrap_or(false) }
+                    .boxed()
+                    .shared()
+            })
+            .clone()
+    }
+
+    pub async fn all_available(&self, paths: &[StorePath]) -> bool {
+        for path in paths {
+            if !self.available(path).await {
+                return false;
+            }
+        }
+        true
+    }
+
     pub async fn outputs(self: &Arc<Self>, drv: &str) -> Result<Arc<BTreeMap<String, String>>> {
         self.shared_outputs(drv)
             .await
             .map_err(|error| eyre!("{error}"))
     }
 
-    fn shared_outputs(self: &Arc<Self>, drv: &str) -> Shared<BoxFuture<'static, Known>> {
+    fn shared_outputs(self: &Arc<Self>, drv: &str) -> Shared<BoxFuture<'static, Outputs>> {
         self.outputs
             .lock()
             .unwrap_or_else(PoisonError::into_inner)

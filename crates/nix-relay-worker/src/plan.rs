@@ -6,12 +6,15 @@ use std::{
 use color_eyre::eyre::{Result, bail};
 use futures_util::{StreamExt, future::BoxFuture, stream::FuturesUnordered};
 use nix_relay_protocol::{InputOutputs, Plan, PlannedDerivation, PlannedOutput, Realised};
+use tokio::task::JoinSet;
 
-pub use self::caches::{Caches, cache_urls};
-use self::walk::Walk;
+use self::{ahead::look_ahead, walk::Walk};
+pub use self::{
+    caches::{Caches, cache_urls},
+    walk::Known,
+};
 
-use crate::evaluator::Derivations;
-
+mod ahead;
 mod caches;
 mod walk;
 
@@ -50,17 +53,17 @@ impl Planner {
         if !self.caches.fetch(&drv).await {
             bail!("{drv} is in no cache");
         }
-        self.plan(vec![(drv, outputs)], Arc::default(), &NoLocator)
+        self.plan(vec![(drv, outputs)], Known::default(), &NoLocator)
             .await
     }
 
     pub async fn plan(
         &self,
         roots: Roots,
-        evaluated: Arc<Derivations>,
+        known: Known,
         locator: &(impl Locator + Sync),
     ) -> Result<Plan> {
-        let walk = Arc::new(Walk::new(self.caches.clone(), evaluated));
+        let walk = Arc::new(Walk::new(self.caches.clone(), known));
         let mut outputs = BTreeMap::new();
         for (drv, names) in &roots {
             let derivation = walk.derivation(drv).await?;
@@ -100,6 +103,8 @@ impl Planner {
         roots: Roots,
         locator: &(impl Locator + Sync),
     ) -> Result<BTreeSet<String>> {
+        let mut ahead = JoinSet::new();
+        ahead.spawn(look_ahead(walk.clone(), roots.clone()));
         let mut needed: HashMap<String, BTreeSet<String>> = HashMap::new();
         let mut in_plan: BTreeSet<String> = BTreeSet::new();
         let mut checks = FuturesUnordered::new();
@@ -171,7 +176,7 @@ impl Planner {
             .map(|name| outputs.get(name).cloned())
             .collect();
         let available = match &paths {
-            Some(paths) => self.caches.all_available(paths).await,
+            Some(paths) => walk.all_available(paths).await,
             None => false,
         };
         Ok(Check {

@@ -11,11 +11,12 @@ use nix_relay_protocol::{
 use tokio::sync::{mpsc, oneshot};
 
 use crate::{
-    evaluator::{Evaluation, Output, Step},
+    daemon,
+    evaluator::{Derivations, Evaluation, Output, Step},
     flake,
     jobs::Context,
     nix,
-    plan::{self, Locator},
+    plan::{self, Known, Locator},
     roots::Roots,
 };
 
@@ -127,13 +128,10 @@ impl Context {
         outputs: BTreeSet<String>,
     ) -> Result<Plan> {
         let started = Instant::now();
+        let known = self.known(evaluation.derivations()).await?;
         let plan = self
             .planner
-            .plan(
-                vec![(drv, outputs)],
-                evaluation.derivations(),
-                &Locate { ctx: self, build },
-            )
+            .plan(vec![(drv, outputs)], known, &Locate { ctx: self, build })
             .await?;
         let planned = Instant::now();
         let drvs: Vec<DrvPath> = plan.derivations.iter().map(|d| d.drv.clone()).collect();
@@ -152,6 +150,24 @@ impl Context {
             "planned"
         );
         Ok(plan)
+    }
+
+    async fn known(&self, derivations: Arc<Derivations>) -> Result<Known> {
+        if !self.cache_host {
+            return Ok(Known {
+                derivations,
+                stored: Arc::default(),
+            });
+        }
+        let outputs: BTreeSet<StorePath> = derivations
+            .values()
+            .flat_map(|derivation| derivation.static_outputs().into_values())
+            .collect();
+        let missing = daemon::missing_paths(outputs.clone()).await?;
+        Ok(Known {
+            derivations,
+            stored: Arc::new(outputs.difference(&missing).cloned().collect()),
+        })
     }
 
     async fn realise(
@@ -249,7 +265,7 @@ impl Context {
             .protect(&Roots::build_key(build), roots.iter().map(|(drv, _)| drv));
         let plan = self
             .planner
-            .plan(roots, Arc::default(), &Locate { ctx: self, build })
+            .plan(roots, Known::default(), &Locate { ctx: self, build })
             .await?;
         let drvs: Vec<DrvPath> = plan.derivations.iter().map(|d| d.drv.clone()).collect();
         self.push_derivations(&drvs).await?;

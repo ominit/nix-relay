@@ -1,4 +1,9 @@
-use std::{path::PathBuf, time::Duration};
+use std::{
+    collections::HashSet,
+    path::PathBuf,
+    sync::{Mutex, MutexGuard, PoisonError},
+    time::Duration,
+};
 
 use color_eyre::eyre::{Result, eyre};
 use nix_relay_store::drv::STORE;
@@ -9,7 +14,7 @@ use crate::{
     trust::{Keys, Trace},
 };
 
-const CONCURRENT_LOOKUPS: usize = 64;
+const CONCURRENT_LOOKUPS: usize = 256;
 const CONCURRENT_FETCHES: usize = 8;
 const LOOKUP_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -26,6 +31,7 @@ pub struct Caches {
     http: reqwest::Client,
     lookups: Semaphore,
     fetches: Semaphore,
+    found: Mutex<HashSet<String>>,
 }
 
 impl Caches {
@@ -37,6 +43,7 @@ impl Caches {
             http: reqwest::Client::builder().timeout(LOOKUP_TIMEOUT).build()?,
             lookups: Semaphore::new(CONCURRENT_LOOKUPS),
             fetches: Semaphore::new(CONCURRENT_FETCHES),
+            found: Mutex::default(),
         })
     }
 
@@ -46,30 +53,33 @@ impl Caches {
             .ok_or_else(|| eyre!("{path} is not a store path"))
     }
 
-    pub async fn all_available(&self, paths: &[String]) -> bool {
-        for path in paths {
-            if !self.available(path).await {
-                return false;
-            }
+    pub async fn available(&self, path: &str) -> bool {
+        if self.found().contains(path) {
+            return true;
         }
-        true
-    }
-
-    async fn available(&self, path: &str) -> bool {
         let Some(hash) = store_name(path).and_then(|name| name.get(..32)) else {
             return false;
         };
-        for Cache { url, .. } in &self.caches {
+        for (index, Cache { url, .. }) in self.caches.iter().enumerate() {
             let Ok(_permit) = self.lookups.acquire().await else {
                 return false;
             };
             match self.http.head(format!("{url}/{hash}.narinfo")).send().await {
-                Ok(response) if response.status().is_success() => return true,
+                Ok(response) if response.status().is_success() => {
+                    if index > 0 {
+                        self.found().insert(path.to_owned());
+                    }
+                    return true;
+                }
                 Ok(_) => {}
                 Err(error) => tracing::debug!(%url, %error, "narinfo lookup failed"),
             }
         }
         false
+    }
+
+    fn found(&self) -> MutexGuard<'_, HashSet<String>> {
+        self.found.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub async fn realisation(&self, drv: &str, output: &str) -> Option<String> {

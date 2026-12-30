@@ -8,6 +8,8 @@ use tokio::{
 use super::{caches::Cache, *};
 use crate::trust::Keys;
 
+mod ahead;
+
 #[derive(Default)]
 struct Holding {
     paths: Vec<String>,
@@ -160,7 +162,7 @@ async fn plans_only_what_no_cache_has_and_stops_at_cached_inputs() {
     let plan = planner
         .plan(
             vec![(root, BTreeSet::from(["out".to_owned()]))],
-            Arc::default(),
+            Known::default(),
             &Holding::default(),
         )
         .await
@@ -211,7 +213,7 @@ async fn a_cached_root_needs_no_builds() {
     let plan = planner(dir.path(), &[url])
         .plan(
             vec![(root, BTreeSet::from(["out".to_owned()]))],
-            Arc::default(),
+            Known::default(),
             &Holding::default(),
         )
         .await
@@ -229,7 +231,7 @@ async fn a_missing_output_of_a_partly_cached_derivation_is_built() {
     let plan = planner(dir.path(), &[url])
         .plan(
             vec![(root, BTreeSet::from(["out".to_owned()]))],
-            Arc::default(),
+            Known::default(),
             &Holding::default(),
         )
         .await
@@ -246,7 +248,7 @@ async fn later_caches_are_checked_when_earlier_ones_miss() {
     let plan = planner(dir.path(), &[empty, full])
         .plan(
             vec![(root, BTreeSet::from(["out".to_owned()]))],
-            Arc::default(),
+            Known::default(),
             &Holding::default(),
         )
         .await
@@ -270,7 +272,7 @@ async fn a_located_output_stops_the_walk_one_wave_at_a_time() {
     let plan = planner(dir.path(), &[url])
         .plan(
             vec![(root, BTreeSet::from(["out".to_owned()]))],
-            Arc::default(),
+            Known::default(),
             &holding,
         )
         .await
@@ -359,7 +361,7 @@ async fn plan(dir: &Path, url: String, root: &str) -> Plan {
     planner(dir, &[url])
         .plan(
             vec![(root.to_owned(), BTreeSet::from(["out".to_owned()]))],
-            Arc::default(),
+            Known::default(),
             &Holding::default(),
         )
         .await
@@ -489,7 +491,7 @@ async fn unsigned_traces_only_count_from_trusted_caches() {
         let plan = Planner::new(caches)
             .plan(
                 vec![(root.clone(), BTreeSet::from(["out".to_owned()]))],
-                Arc::default(),
+                Known::default(),
                 &Holding::default(),
             )
             .await
@@ -543,7 +545,7 @@ async fn a_made_derivation_found_on_another_machine_is_planned() {
     let plan = planner(dir.path(), &[url])
         .plan(
             vec![(top.clone(), BTreeSet::from(["out".to_owned()]))],
-            Arc::default(),
+            Known::default(),
             &sharing,
         )
         .await
