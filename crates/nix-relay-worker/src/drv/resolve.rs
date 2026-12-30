@@ -157,7 +157,7 @@ fn rewrite(value: &[u8], rewrites: &HashMap<Vec<u8>, String>) -> Vec<u8> {
     result
 }
 
-fn store_path(kind: &str, hash: &[u8], name: &str) -> String {
+pub fn store_path(kind: &str, hash: &[u8], name: &str) -> String {
     let hash = hash.iter().fold(String::with_capacity(64), |hex, byte| {
         format!("{hex}{byte:02x}")
     });

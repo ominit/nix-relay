@@ -10,16 +10,15 @@ use std::{
 use color_eyre::eyre::{Result, WrapErr, bail};
 use nix_relay_protocol::{
     BuildId, BuildRequest, DrvPath, EvalResult, Plan, PushId, Realised, StorePath, UploadId,
-    WorkerMessage, nix_string,
+    WorkerMessage,
 };
-use serde_json::{Map, Value, json};
 use tokio::{
     io::AsyncReadExt,
     sync::{mpsc, oneshot},
 };
 
 use crate::{
-    daemon,
+    daemon, flake,
     nix::{self, Outbox},
     plan::{self, Locator, Planner},
     roots::Roots,
@@ -232,27 +231,7 @@ impl Context {
         request: BuildRequest,
         upload: mpsc::Receiver<Vec<u8>>,
     ) -> EvalResult {
-        let result = match request {
-            BuildRequest::Flake {
-                source,
-                source_info,
-                subdir,
-                attributes,
-                outputs,
-                sources,
-            } => {
-                let expr = flake_expr(
-                    &source,
-                    source_info,
-                    &subdir,
-                    &attributes,
-                    outputs.is_some(),
-                );
-                self.flake(build, &expr, outputs.as_deref(), &sources, upload)
-                    .await
-            }
-        };
-        match result {
+        match self.flake(build, request, upload).await {
             Ok(plan) => EvalResult::Planned { plan },
             Err(error) => EvalResult::Failed {
                 error: format!("{error:#}"),
@@ -272,14 +251,20 @@ impl Context {
     async fn flake(
         &self,
         build: BuildId,
-        expr: &str,
-        outputs: Option<&str>,
-        sources: &[String],
+        request: BuildRequest,
         upload: mpsc::Receiver<Vec<u8>>,
     ) -> Result<Plan> {
+        let BuildRequest::Flake {
+            source,
+            source_info,
+            subdir,
+            attributes,
+            outputs,
+            sources,
+        } = request;
         let key = Roots::build_key(build);
-        self.roots.protect(&key, sources);
-        let missing = nix::invalid_paths(sources).await?;
+        self.roots.protect(&key, &sources);
+        let missing = nix::invalid_paths(&sources).await?;
         if !missing.is_empty() {
             self.out
                 .send(WorkerMessage::Upload {
@@ -289,6 +274,15 @@ impl Context {
                 .await?;
             self.import(upload).await?;
         }
+        let stored = flake::stored_inputs(&source, &subdir, &sources).await?;
+        let expr = flake::expr(
+            &source,
+            &source_info,
+            &subdir,
+            &attributes,
+            outputs.is_some(),
+            &stored,
+        );
 
         let mut command = nix::command("nix");
         command.args([
@@ -300,7 +294,7 @@ impl Context {
             "substitute",
             "false",
             "--expr",
-            expr,
+            &expr,
         ]);
         if let Some(outputs) = outputs {
             command.arg(format!("^{outputs}"));
@@ -341,27 +335,6 @@ impl Context {
         }
         Ok(())
     }
-}
-
-fn flake_expr(
-    source: &str,
-    source_info: Map<String, Value>,
-    subdir: &str,
-    attributes: &[Vec<String>],
-    explicit_outputs: bool,
-) -> String {
-    let args = json!({
-        "source": source,
-        "sourceInfo": source_info,
-        "subdir": subdir,
-        "attributes": attributes,
-        "explicitOutputs": explicit_outputs,
-    });
-    format!(
-        "({}) (builtins.fromJSON {})",
-        include_str!("eval.nix"),
-        nix_string(&args.to_string())
-    )
 }
 
 fn pushed(error: Option<String>) -> Result<()> {

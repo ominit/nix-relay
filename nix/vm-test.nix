@@ -96,8 +96,9 @@
 
         client.wait_for_unit("multi-user.target")
         client.succeed(
-            "mkdir -p /root/proj",
+            "mkdir -p /root/proj /root/inputs",
             "cp ${./tests/flake.nix} /root/proj/flake.nix",
+            "cp ${./tests/inputs.nix} /root/inputs/flake.nix",
             "echo first > /root/proj/nonce",
         )
 
@@ -294,6 +295,15 @@
             )
             client.wait_for_open_port(9418)
             client.succeed("cd /root/proj && rm -f result && nixr build .#fetched 2>&1")
+
+        with subtest("a flake input the worker cannot fetch is read from the store"):
+            client.succeed(
+                "cd /srv/dep && echo newer > file && git -c user.name=t -c user.email=t@t commit -qam newer",
+                "nix flake archive /root/inputs",
+                "systemctl stop git-daemon",
+                "cd /root/inputs && nixr build 2>&1",
+                "grep -q newer /root/inputs/result",
+            )
 
         with subtest("a dirty git tree builds the same derivation as a local build"):
             client.succeed(

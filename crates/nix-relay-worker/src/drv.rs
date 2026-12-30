@@ -9,7 +9,7 @@ pub use nix_relay_protocol::InputOutputs;
 mod aterm;
 mod resolve;
 
-pub use resolve::Resolved;
+pub use resolve::{Resolved, store_path};
 
 pub const STORE: &str = "/nix/store/";
 const MAX_SIZE: u64 = 64 * 1024 * 1024;

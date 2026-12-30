@@ -33,6 +33,28 @@ args: let
     then node
     else getInputByPath (resolveInput lockFile.nodes.${node}.inputs.${head path}) (tail path);
 
+  readStored = locked:
+    removeAttrs (builtins.fetchTree ({
+        type = "path";
+        path = args.stored.${locked.narHash};
+      }
+      // builtins.intersectAttrs {
+        narHash = null;
+        rev = null;
+        revCount = null;
+        lastModified = null;
+      }
+      locked)) (
+      if locked ? lastModified
+      then []
+      else ["lastModified" "lastModifiedDate"]
+    )
+    // (
+      if locked.type == "git"
+      then {submodules = locked.submodules or false;}
+      else {}
+    );
+
   nodes =
     mapAttrs (
       key: node: let
@@ -45,6 +67,8 @@ args: let
           then rootSourceInfo
           else if isRelative
           then parent.sourceInfo
+          else if args.stored ? ${node.locked.narHash or ""}
+          then readStored (node.info or {} // node.locked)
           else builtins.fetchTree (node.info or {} // removeAttrs node.locked ["dir"]);
 
         subdir =
