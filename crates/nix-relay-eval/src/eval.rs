@@ -30,6 +30,8 @@ pub use compare::as_float;
 
 const MAX_DEPTH: usize = 400_000;
 
+pub type AskNix = dyn Fn(&str) -> Result<String, String>;
+
 pub struct Settings {
     pub system: String,
     pub pure: bool,
@@ -37,7 +39,7 @@ pub struct Settings {
     pub home: Option<Vec<u8>>,
     pub search_path: Vec<(Vec<u8>, Vec<u8>)>,
     pub log: Box<dyn Fn(&str)>,
-    pub ask_nix: Box<dyn Fn(&str) -> Result<String, String>>,
+    pub ask_nix: Box<AskNix>,
 }
 
 pub struct Eval<'a> {
