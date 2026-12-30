@@ -269,7 +269,8 @@ impl World {
             .iter()
             .map(|(drv, node)| {
                 let priorities = node.builds.iter().map(|id| self.s.builds[id].priority);
-                (drv, (priorities.max().unwrap(), node.time))
+                let priority = priorities.max().unwrap_or(Priority::Background);
+                (drv, (priority, node.time))
             })
             .collect();
         let mut changed = true;
@@ -290,7 +291,7 @@ impl World {
         let mut ready = BTreeSet::new();
         for (drv, expected) in expected {
             let node = &self.s.nodes[drv];
-            if node.state != NodeState::Done {
+            if node.is_wanted() && node.state != NodeState::Done {
                 assert_eq!((node.priority, node.chain), expected, "{drv}");
             }
             if node.state == NodeState::Ready {
@@ -312,8 +313,14 @@ impl World {
                 }
             }
         }
-        for worker in self.s.workers.values() {
+        for (id, worker) in &self.s.workers {
             assert!(worker.running.len() <= worker.info.jobs);
+            for (drv, running) in &worker.running {
+                let node = self.s.nodes.get(drv);
+                let queued = node.is_some_and(|node| node.state == NodeState::Running(*id));
+                let stopping = running.standing == Standing::Stopping;
+                assert_eq!(queued, !stopping, "{drv}");
+            }
         }
     }
 }

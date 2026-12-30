@@ -91,6 +91,10 @@ impl Node {
         }
     }
 
+    fn is_wanted(&self) -> bool {
+        !self.builds.is_empty()
+    }
+
     fn urgency(&self) -> Urgency {
         (Reverse((self.priority, self.chain)), self.spec.drv.clone())
     }
@@ -229,6 +233,8 @@ impl Scheduler {
                 expansion.state = ExpansionState::Queued;
             }
         }
+        self.nodes
+            .retain(|_, node| node.state != NodeState::Running(id) || node.is_wanted());
         let requeued: BTreeSet<Urgency> = self
             .nodes
             .values_mut()
@@ -472,7 +478,7 @@ impl Scheduler {
         };
         if node.state == NodeState::Ready
             && matches!(result, BuildResult::Succeeded { .. })
-            && ran.is_some_and(|ran| ran.does_the_work_of(node))
+            && ran.is_some()
         {
             self.ready.remove(&node.urgency());
             self.notes.push(Note::Dropped(drv.to_owned()));
@@ -481,9 +487,13 @@ impl Scheduler {
         if node.state != NodeState::Running(worker) {
             return self.dispatch();
         }
+        if !node.is_wanted() {
+            self.nodes.remove(drv);
+            return self.dispatch();
+        }
+        node.state = NodeState::Done;
         match result {
             BuildResult::Succeeded { outputs, .. } => {
-                node.state = NodeState::Done;
                 node.outputs = outputs.clone();
                 let builds: Vec<BuildId> = node.builds.iter().copied().collect();
                 let mut dependents: Vec<DrvPath> = node.dependents.iter().cloned().collect();
@@ -607,6 +617,11 @@ impl Scheduler {
             },
         ));
         for drv in &added {
+            if let Some(node) = self.nodes.get(drv)
+                && let NodeState::Running(worker) = node.state
+            {
+                actions.push(self.started(worker, drv, build));
+            }
             self.advance_all(drv, actions);
         }
         let waiting: Vec<DrvPath> = self
@@ -669,13 +684,16 @@ impl Scheduler {
             .collect();
         orphaned.sort();
         for drv in orphaned {
-            let Some(node) = self.nodes.remove(&drv) else {
+            let Some(node) = self.nodes.get_mut(&drv) else {
                 continue;
             };
+            let mut dependents: Vec<DrvPath> = node.dependents.drain().collect();
             if node.state == NodeState::Ready {
                 self.notes.push(Note::Dropped(drv.clone()));
             }
-            let mut dependents: Vec<DrvPath> = node.dependents.into_iter().collect();
+            if !matches!(node.state, NodeState::Running(_)) {
+                self.nodes.remove(&drv);
+            }
             dependents.sort();
             for dependent in dependents {
                 self.satisfy(&dependent, &drv, actions);

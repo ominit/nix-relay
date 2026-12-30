@@ -3,7 +3,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
 };
 
-use nix_relay_protocol::{DrvPath, Job, PlannedDerivation, Priority, Realised, WorkerInfo};
+use nix_relay_protocol::{DrvPath, Job, PlannedDerivation, Priority, WorkerInfo};
 
 use super::{Node, NodeState, Scheduler, WorkerId};
 use crate::measurements::{Note, Sent};
@@ -18,7 +18,7 @@ pub struct Worker {
 }
 
 pub struct Running {
-    pub job: Job,
+    drv: DrvPath,
     pub standing: Standing,
     share: Share,
     order: u64,
@@ -41,16 +41,6 @@ pub struct Claims {
     kept_when_starting: Option<u64>,
     kept_when_stopping: Option<u64>,
     promised: Vec<Share>,
-}
-
-impl Running {
-    pub fn does_the_work_of(&self, node: &Node) -> bool {
-        let resolve = |job: &Job| -> Option<BTreeSet<Realised>> {
-            Some(job.resolve.as_ref()?.iter().cloned().collect())
-        };
-        let job = node.job();
-        self.job.outputs == job.outputs && resolve(&self.job) == resolve(&job)
-    }
 }
 
 impl Worker {
@@ -176,14 +166,14 @@ impl Scheduler {
     }
 
     pub(super) fn update_running(&mut self) {
-        for (&id, worker) in &mut self.workers {
+        for worker in self.workers.values_mut() {
             for (drv, running) in &mut worker.running {
                 if running.standing == Standing::Stopping {
                     continue;
                 }
                 running.standing = Standing::Abandoned;
                 if let Some(node) = self.nodes.get(drv)
-                    && [NodeState::Waiting, NodeState::Running(id)].contains(&node.state)
+                    && node.is_wanted()
                 {
                     running.standing = Standing::Wanted;
                     running.share.priority = node.priority;
@@ -232,10 +222,11 @@ impl Scheduler {
                 let oldest = stopped.iter().map(|running| running.order).min();
                 (stopped.len(), Reverse(oldest))
             })?;
-        let stopped: Vec<DrvPath> = stopped.iter().map(|r| r.job.drv.clone()).collect();
+        let stopped: Vec<DrvPath> = stopped.iter().map(|r| r.drv.clone()).collect();
         let running = &mut self.workers.get_mut(&worker)?.running;
         for drv in &stopped {
             running.get_mut(drv)?.standing = Standing::Stopping;
+            self.nodes.remove(drv);
         }
         Some((worker, stopped))
     }
@@ -263,7 +254,7 @@ impl Scheduler {
         }
     }
 
-    pub(super) fn occupy(&mut self, worker: WorkerId, job: Job) {
+    pub(super) fn occupy(&mut self, worker: WorkerId, job: &Job) {
         if let Some(node) = self.nodes.get_mut(&job.drv)
             && let Some(w) = self.workers.get_mut(&worker)
         {
@@ -281,12 +272,12 @@ impl Scheduler {
             let share = w.share(node);
             self.started += 1;
             let running = Running {
-                job,
+                drv: job.drv.clone(),
                 standing: Standing::Wanted,
                 share,
                 order: self.started,
             };
-            w.running.insert(running.job.drv.clone(), running);
+            w.running.insert(job.drv.clone(), running);
         }
     }
 }

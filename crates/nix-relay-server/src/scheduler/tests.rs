@@ -759,40 +759,6 @@ fn a_step_still_running_for_a_cancelled_build_is_not_sent_again() {
 }
 
 #[test]
-fn a_cancelled_job_cannot_answer_for_one_with_other_inputs() {
-    let mut s = scheduler();
-    s.add_worker(1, info("cache", 1));
-    s.add_worker(2, info("w2", 1));
-    let w = evaluating(&mut s, 1);
-    let plan = |input| {
-        let mut a = floating("a", &[]);
-        a.known = vec![realised("input", input)];
-        plan_of("a", None, vec![a])
-    };
-    let actions = s.evaluated(w, 1, plan("/nix/store/old"));
-    let [(first, _)] = jobs(&actions)[..] else {
-        panic!("one job should start: {actions:?}");
-    };
-    s.client_gone(1);
-
-    let w = evaluating(&mut s, 2);
-    let actions = s.evaluated(w, 2, plan("/nix/store/new"));
-    let [(second, _)] = jobs(&actions)[..] else {
-        panic!("one job should start: {actions:?}");
-    };
-    assert_ne!(first, second);
-
-    let error = "killed".to_owned();
-    let actions = s.built(first, &path("a"), BuildResult::Failed { error });
-    assert_eq!(finished(&actions, 2), None);
-    let actions = s.built(second, &path("a"), built_at("/nix/store/a"));
-    assert!(matches!(
-        finished(&actions, 2),
-        Some(Outcome::Succeeded { .. })
-    ));
-}
-
-#[test]
 fn the_longest_chain_goes_first_when_slots_run_out() {
     let mut s = scheduler();
     s.add_worker(1, info("cache", 1));

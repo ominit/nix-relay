@@ -114,7 +114,7 @@ fn a_step_wanted_again_while_it_is_being_stopped_starts_again() {
 }
 
 #[test]
-fn a_cancelled_job_is_stopped_before_the_same_step_runs_with_other_inputs() {
+fn a_running_step_is_shared_even_when_its_inputs_were_built_again() {
     let mut s = scheduler();
     s.add_worker(1, info("cache", 4));
     let plan = |input| {
@@ -127,10 +127,9 @@ fn a_cancelled_job_is_stopped_before_the_same_step_runs_with_other_inputs() {
     s.client_gone(1);
     let w = evaluating(&mut s, 2);
     let actions = s.evaluated(w, 2, plan("/nix/store/new"));
-    assert_eq!(stops(&actions), [(1, path("a"))]);
-    assert_eq!(jobs(&actions), []);
-    let actions = s.stopped(1, &path("a"));
-    assert_eq!(jobs(&actions), [(1, path("a"))]);
+    assert_eq!((stops(&actions), jobs(&actions)), (vec![], vec![]));
+    let actions = s.built(1, &path("a"), built_at("/nix/store/a"));
+    assert!(finished(&actions, 2).is_some());
 }
 
 #[test]
@@ -251,4 +250,27 @@ fn a_step_that_finishes_while_it_is_being_stopped_answers_a_build_that_wants_it(
     let actions = s.built(1, &path("a"), succeeded("a"));
     assert!(finished(&actions, 3).is_some());
     assert_eq!(jobs(&actions), [(1, path("b"))]);
+}
+
+#[test]
+fn a_step_whose_build_is_gone_is_forgotten_when_its_worker_is_lost() {
+    let mut s = scheduler();
+    s.add_worker(1, info("cache", 1));
+    s.add_worker(2, info("w2", 1));
+    let actions = start(&mut s, 1, &["a"]);
+    let (worker, _) = jobs(&actions).remove(0);
+    s.client_gone(1);
+    assert_eq!(jobs(&s.remove_worker(worker)), []);
+    assert_eq!(jobs(&start(&mut s, 2, &["a"])).len(), 1);
+}
+
+#[test]
+fn a_step_whose_build_is_gone_can_fail_without_failing_a_later_build() {
+    let mut s = scheduler();
+    s.add_worker(1, info("cache", 1));
+    start(&mut s, 1, &["a"]);
+    s.client_gone(1);
+    let error = "broken".to_owned();
+    s.built(1, &path("a"), BuildResult::Failed { error });
+    assert_eq!(jobs(&start(&mut s, 2, &["a"])), [(1, path("a"))]);
 }

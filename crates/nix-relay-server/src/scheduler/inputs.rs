@@ -184,7 +184,7 @@ impl Scheduler {
         if let Some(path) = node.known.get(drv).and_then(|paths| paths.get(output)) {
             return Lookup::Path(path.clone());
         }
-        if let Some(input) = self.nodes.get(drv) {
+        if let Some(input) = self.nodes.get(drv).filter(|input| input.is_wanted()) {
             if input.state != NodeState::Done {
                 return Lookup::Building;
             }
