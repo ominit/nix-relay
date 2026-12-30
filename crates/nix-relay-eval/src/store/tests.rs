@@ -195,3 +195,46 @@ fn fetchurl_can_reuse_a_pending_flat_file_without_calling_nix() -> Result<()> {
     ensure!(matches!(value, Value::Bool(true)));
     Ok(())
 }
+
+#[test]
+fn imports_keep_the_parent_spelling_when_a_directory_is_a_symlink() -> Result<()> {
+    let arena = Bump::new();
+    let eval = Eval::new(&arena, settings(false), Store::default())?;
+    let root = tempfile::tempdir()?;
+    let base = root.path();
+    fs::create_dir(base.join("modules"))?;
+    fs::create_dir(base.join("project"))?;
+    fs::write(base.join("modules/main.nix"), "import ../value.nix")?;
+    fs::write(base.join("project/value.nix"), "42")?;
+    symlink("../modules", base.join("project/imports"))?;
+    let value = eval.eval_text(
+        b"import ./project/imports/main.nix",
+        base.as_os_str().as_bytes(),
+    )?;
+    ensure!(matches!(value, Value::Int(42)));
+    Ok(())
+}
+
+#[test]
+fn flat_copy_removes_the_executable_bit_before_a_recursive_copy() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let arena = Bump::new();
+    let eval = Eval::new(&arena, settings(false), Store::default())?;
+    let root = tempfile::tempdir()?;
+    let file = root.path().join("file");
+    fs::write(&file, "abc")?;
+    fs::set_permissions(file, fs::Permissions::from_mode(0o755))?;
+    let value = eval.eval_text(
+        br#"
+        let flat = builtins.path { path = ./file; recursive = false; name = "test"; };
+        in [ flat (builtins.path { path = flat; name = "f"; }) ]
+    "#,
+        root.path().as_os_str().as_bytes(),
+    )?;
+    ensure!(
+        eval.print(value, true)?
+            == r#"[ "/nix/store/j55zr6d6cnjhrvvs0dyryqr07xighc81-test" "/nix/store/nanhx135hgji23a8lnh7w9pkk8j2bsqb-f" ]"#
+    );
+    Ok(())
+}
