@@ -1,0 +1,22 @@
+[package]
+edition.workspace = true
+license.workspace = true
+name = "nix-relay-perf"
+publish = false
+rust-version.workspace = true
+version.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+axum = { workspace = true }
+baseline-perf = { workspace = true }
+futures-util = { workspace = true }
+nix-relay-protocol = { workspace = true }
+nix-relay-server = { workspace = true }
+nix-relay-worker = { workspace = true }
+serde_json = { workspace = true }
+tempfile = { workspace = true }
+tokio = { workspace = true }
+tokio-tungstenite = { workspace = true }
