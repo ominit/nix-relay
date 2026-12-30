@@ -1,8 +1,10 @@
 [workspace]
 members = [
+  "crates/nix-relay-eval",
   "crates/nix-relay-perf",
   "crates/nix-relay-protocol",
   "crates/nix-relay-server",
+  "crates/nix-relay-store",
   "crates/nix-relay-worker",
   "crates/nixr",
 ]
@@ -76,6 +78,7 @@ overflow-checks = true
 baseline-perf = { git = "https://github.com/ominit/baseline", rev = "c4dfe07ccf20f8b6ff89cb1fe4ad7c6c7c45a55c", version = "0.1.0" }
 nix-relay-protocol = { path = "crates/nix-relay-protocol" }
 nix-relay-server = { path = "crates/nix-relay-server" }
+nix-relay-store = { path = "crates/nix-relay-store" }
 nix-relay-worker = { path = "crates/nix-relay-worker" }
 
 aws-lc-rs = "1.19.0"
@@ -85,6 +88,7 @@ axum = { version = "0.8.9", default-features = false, features = [
   "ws",
 ] }
 base64 = "0.23.1"
+bumpalo = { version = "3.20.3", features = ["collections"] }
 clap = { version = "4.6.10", features = ["derive"] }
 color-eyre = "0.6.5"
 futures-util = { version = "0.3.34", features = ["sink"] }

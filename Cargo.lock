@@ -1120,6 +1120,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
 
 [[package]]
+name = "nix-relay-eval"
+version = "0.1.0"
+dependencies = [
+ "bumpalo",
+ "nix-relay-store",
+]
+
+[[package]]
 name = "nix-relay-perf"
 version = "0.1.0"
 dependencies = [
@@ -1163,6 +1171,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "nix-relay-store"
+version = "0.1.0"
+dependencies = [
+ "color-eyre",
+ "nix-relay-protocol",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "nix-relay-worker"
 version = "0.1.0"
 dependencies = [
@@ -1172,6 +1192,7 @@ dependencies = [
  "color-eyre",
  "futures-util",
  "nix-relay-protocol",
+ "nix-relay-store",
  "reqwest",
  "serde",
  "serde_json",

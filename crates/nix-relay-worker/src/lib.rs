@@ -1,5 +1,4 @@
 mod daemon;
-mod drv;
 mod flake;
 mod jobs;
 pub mod nix;

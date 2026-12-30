@@ -10,6 +10,7 @@ use futures_util::{SinkExt, StreamExt};
 use nix_relay_protocol::{
     BuildId, MAX_MESSAGE, RelayMessage, VERSION, WorkerInfo, WorkerMessage, decode_frame,
 };
+use nix_relay_store::drv::STORE;
 use tokio::{
     sync::mpsc,
     task::{AbortHandle, JoinSet},
@@ -20,7 +21,6 @@ use tokio_tungstenite::{
 };
 
 use crate::{
-    drv::STORE,
     jobs::{Context, PushReply},
     nix::{self, Outbox, Outgoing},
     plan::{Caches, Planner, cache_urls},

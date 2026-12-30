@@ -5,7 +5,7 @@ use color_eyre::eyre::{Result, WrapErr};
 use nix_relay_protocol::{StorePath, nix_string};
 use serde_json::{Map, Value, json};
 
-use crate::drv;
+use nix_relay_store::drv;
 
 pub async fn stored_inputs(
     source: &str,

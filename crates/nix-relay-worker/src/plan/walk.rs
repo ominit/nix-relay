@@ -11,7 +11,7 @@ use futures_util::{
 use nix_relay_protocol::{InputOutputs, Realised};
 
 use super::Caches;
-use crate::drv::Derivation;
+use nix_relay_store::drv::Derivation;
 
 type Known = Result<Arc<BTreeMap<String, String>>, Arc<str>>;
 

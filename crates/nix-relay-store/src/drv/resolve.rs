@@ -199,7 +199,7 @@ fn compress(hash: &[u8]) -> [u8; 20] {
     compressed
 }
 
-fn nix32(bytes: &[u8]) -> String {
+pub fn nix32(bytes: &[u8]) -> String {
     let length = (bytes.len() * 8).div_ceil(5);
     (0..length)
         .rev()

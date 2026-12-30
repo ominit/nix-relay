@@ -1,10 +1,10 @@
 use std::{path::PathBuf, time::Duration};
 
 use color_eyre::eyre::{Result, eyre};
+use nix_relay_store::drv::STORE;
 use tokio::sync::Semaphore;
 
 use crate::{
-    drv::STORE,
     nix,
     trust::{Keys, Trace},
 };

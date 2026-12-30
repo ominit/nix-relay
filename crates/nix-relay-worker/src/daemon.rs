@@ -7,7 +7,9 @@ use tokio::{
     process::{Child, ChildStdin, ChildStdout},
 };
 
-use crate::{drv::Resolved, nix};
+use nix_relay_store::drv::Resolved;
+
+use crate::nix;
 
 const CLIENT_MAGIC: u64 = 0x6e69_7863;
 const DAEMON_MAGIC: u64 = 0x6478_696f;

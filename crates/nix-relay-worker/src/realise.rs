@@ -6,17 +6,11 @@ use std::{
 
 use color_eyre::eyre::{Result, WrapErr};
 use nix_relay_protocol::{BuildResult, Job, Realised, Sampled, StorePath, Usage, WorkerMessage};
+use nix_relay_store::drv::{Derivation, Resolved};
 use serde::Deserialize;
 use tokio::{process::Command, sync::oneshot};
 
-use crate::{
-    daemon,
-    drv::{Derivation, Resolved},
-    jobs::Context,
-    nix,
-    roots::Roots,
-    sample::Sampler,
-};
+use crate::{daemon, jobs::Context, nix, roots::Roots, sample::Sampler};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]

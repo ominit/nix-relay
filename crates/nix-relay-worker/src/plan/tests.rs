@@ -321,11 +321,12 @@ fn floating(inputs: &str) -> String {
 }
 
 async fn trace(dir: &Path, drv: &str, inputs: &[Realised], output: &str) -> (String, String) {
-    let resolved = crate::drv::Derivation::read(&dir.join(drv.trim_start_matches("/nix/store/")))
-        .await
-        .unwrap()
-        .resolve(drv, inputs)
-        .unwrap();
+    let resolved =
+        nix_relay_store::drv::Derivation::read(&dir.join(drv.trim_start_matches("/nix/store/")))
+            .await
+            .unwrap()
+            .resolve(drv, inputs)
+            .unwrap();
     (
         format!(
             "build-trace-v2/{}/out.doi",
