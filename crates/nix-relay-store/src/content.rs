@@ -1,13 +1,13 @@
 use std::collections::BTreeSet;
 
-use color_eyre::eyre::{Result, bail};
+use color_eyre::eyre::{Result, bail, ensure};
 
 use crate::{
-    drv::store_path,
-    hash::{Algorithm, Digest},
+    drv::{STORE, store_path},
+    hash::{Algorithm, Digest, NIX32},
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Method {
     Flat,
     NixArchive,
@@ -40,16 +40,53 @@ impl Method {
     }
 }
 
+pub fn store_hash(path: &[u8]) -> Option<&[u8]> {
+    let (hash, name) = path.strip_prefix(STORE.as_bytes())?.split_at_checked(32)?;
+    if !hash.iter().all(|c| NIX32.contains(c)) {
+        return None;
+    }
+    check_name(std::str::from_utf8(name.strip_prefix(b"-")?).ok()?).ok()?;
+    Some(hash)
+}
+
+pub fn check_name(name: &str) -> Result<()> {
+    ensure!(!name.is_empty(), "name must not be empty");
+    ensure!(
+        name.len() <= 211,
+        "name '{name}' must be no longer than 211 characters"
+    );
+    ensure!(
+        !matches!(name.split('-').next(), Some("." | "..")),
+        "name '{name}' is not valid"
+    );
+    if let Some(c) = name
+        .chars()
+        .find(|c| !c.is_ascii_alphanumeric() && !"+-._?=".contains(*c))
+    {
+        bail!("name '{name}' contains illegal character '{c}'");
+    }
+    Ok(())
+}
+
 pub fn fixed_output_path(
     name: &str,
     method: Method,
     digest: &Digest,
     references: &BTreeSet<String>,
 ) -> Result<String> {
+    check_name(name)?;
+    ensure!(
+        digest.bytes.len() == digest.algorithm.size(),
+        "wrong hash length for '{}'",
+        digest.algorithm.name()
+    );
     let kind = |kind: &str| {
-        references.iter().fold(kind.to_owned(), |kind, reference| {
-            format!("{kind}:{reference}")
-        })
+        let mut kind = kind.to_owned();
+        for reference in references {
+            kind.push(':');
+            kind.push_str(reference);
+        }
+        kind
     };
     if method == Method::Text {
         if digest.algorithm != Algorithm::Sha256 {

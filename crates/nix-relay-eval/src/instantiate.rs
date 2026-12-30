@@ -7,7 +7,7 @@ use std::{
 };
 
 use nix_relay_store::{
-    content::{Method, fixed_output_path},
+    content::{Method, check_name, fixed_output_path},
     drv::{Derivation, InputOutputs, Masked, Output, output_placeholder, placeholder},
     hash::{Algorithm, Digest},
 };
@@ -143,7 +143,12 @@ impl<'a> Eval<'a> {
     }
 
     fn instantiate(&self, name: &str, attrs: &'a Attrs<'a>, pos: Pos) -> Result<Value<'a>> {
-        check_name(name, pos)?;
+        check_name(name).map_err(|problem| {
+            Error::eval(
+                pos,
+                format!("invalid derivation name: {problem}. Please pass a different 'name'."),
+            )
+        })?;
         let structured = self.flag(attrs, self.known.structured_attrs, pos)?;
         let ignore_nulls = self.flag(attrs, self.known.ignore_nulls, pos)?;
         let mut draft = Draft {
@@ -373,22 +378,13 @@ impl<'a> Eval<'a> {
                     "multiple outputs are not supported in fixed-output derivations",
                 ));
             }
-            let digest = if hash.is_empty() {
-                let algorithm = draft.algorithm.ok_or_else(|| {
-                    Error::eval(pos, "empty hash requires explicit hash algorithm")
-                })?;
-                let digest = Digest {
-                    algorithm,
-                    bytes: vec![0; algorithm.size()],
-                };
+            let digest = Digest::parse_allow_empty(hash, draft.algorithm).map_err(failed(pos))?;
+            if hash.is_empty() {
                 self.log(&format!(
                     "warning: found empty hash, assuming '{}'",
                     digest.sri()
                 ));
-                digest
-            } else {
-                Digest::parse(hash, draft.algorithm).map_err(failed(pos))?
-            };
+            }
             let method = draft.method.unwrap_or(Method::Flat);
             let path =
                 fixed_output_path(name, method, &digest, &BTreeSet::new()).map_err(failed(pos))?;
@@ -554,26 +550,4 @@ fn set_outputs(draft: &mut Draft<'_>, outputs: Vec<String>, pos: Pos) -> Result<
     }
     draft.outputs = outputs;
     Ok(())
-}
-
-pub fn check_name(name: &str, pos: Pos) -> Result<()> {
-    const MAX: usize = 211;
-    let problem = if name.is_empty() {
-        "name must not be empty".to_owned()
-    } else if name.len() > MAX {
-        format!("name '{name}' must be no longer than {MAX} characters")
-    } else if matches!(name.split('-').next(), Some("." | "..")) {
-        format!("name '{name}' is not valid")
-    } else if let Some(c) = name
-        .chars()
-        .find(|c| !(c.is_ascii_alphanumeric() || "+-._?=".contains(*c)))
-    {
-        format!("name '{name}' contains illegal character '{c}'")
-    } else {
-        return Ok(());
-    };
-    Err(Error::eval(
-        pos,
-        format!("invalid derivation name: {problem}. Please pass a different 'name'."),
-    ))
 }

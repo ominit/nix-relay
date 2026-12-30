@@ -135,6 +135,18 @@ pub struct Digest {
 }
 
 impl Digest {
+    pub fn parse_allow_empty(text: &str, algorithm: Option<Algorithm>) -> Result<Self> {
+        if !text.is_empty() {
+            return Self::parse(text, algorithm);
+        }
+        let algorithm =
+            algorithm.ok_or_else(|| eyre!("empty hash requires explicit hash algorithm"))?;
+        Ok(Self {
+            algorithm,
+            bytes: vec![0; algorithm.size()],
+        })
+    }
+
     pub fn parse(text: &str, algorithm: Option<Algorithm>) -> Result<Self> {
         let (prefix, sri, rest) = match (text.split_once(':'), text.split_once('-')) {
             (Some((prefix, rest)), _) => (Some(prefix), false, rest),

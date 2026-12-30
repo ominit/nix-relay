@@ -1,0 +1,177 @@
+use std::{
+    cell::Cell,
+    fs, io,
+    os::unix::{ffi::OsStrExt, fs::symlink},
+};
+
+use super::Store;
+use crate::{
+    Bump,
+    eval::{Eval, Settings},
+    pos::Pos,
+    value::{Context, Single, Value},
+};
+
+use color_eyre::eyre::{Result, ensure, eyre};
+
+fn settings(pure: bool) -> Settings {
+    Settings {
+        system: String::new(),
+        pure,
+        pipe_operators: false,
+        home: None,
+        search_path: Vec::new(),
+        log: Box::new(|_| ()),
+        ask_nix: Box::new(|_| Err("unexpected call to Nix".into())),
+    }
+}
+
+#[test]
+fn text_paths_preserve_only_references_found_in_the_file() -> Result<()> {
+    let arena = Bump::new();
+    let eval = Eval::new(&arena, settings(true), Store::default())?;
+    let value = eval.eval_text(br#"let a = builtins.toFile "a" "first"; b = builtins.toFile "b" "second"; in builtins.toFile "t" "${b} ${a}""#, b"/")?;
+    let Value::Str(text) = value else {
+        return Err(eyre!("expected string"));
+    };
+    ensure!(text.text == b"/nix/store/hsyhs1574nxlgaix4r365spmgw95ppj7-t");
+    let extra =
+        eval.store
+            .add_text(&eval, "other", b"unrelated", &Default::default(), Pos::NONE)?;
+    let refs = [
+        String::from_utf8(text.text.to_vec())?,
+        String::from_utf8(extra.to_vec())?,
+    ]
+    .into();
+    let path = eval
+        .store
+        .add_text(&eval, "ref", text.text, &refs, Pos::NONE)?;
+    let expr = format!("builtins.readFile \"{}\"", std::str::from_utf8(path)?);
+    let Value::Str(read) = eval.eval_text(expr.as_bytes(), b"/")? else {
+        return Err(eyre!("expected string"));
+    };
+    ensure!(read.text == text.text);
+    ensure!(read.context == [Context::Path(text.text)]);
+    Ok(())
+}
+
+#[test]
+fn filtered_trees_are_readable_before_import() -> Result<()> {
+    let arena = Bump::new();
+    let eval = Eval::new(&arena, settings(false), Store::default())?;
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let base = root.as_os_str().as_bytes();
+    fs::create_dir(root.join("ignored"))?;
+    fs::write(root.join("ignored/data"), b"no")?;
+    fs::write(root.join("visible"), b"yes")?;
+    symlink("visible", root.join("link"))?;
+    symlink("ignored/data", root.join("hidden"))?;
+    let expr = br#"
+        let src = builtins.filterSource (_: kind: kind != "directory") ./.;
+        in [ (builtins.readFile (src + "/link"))
+             (builtins.pathExists (src + "/ignored/data"))
+             (builtins.readFileType (src + "/hidden"))
+             (builtins.readDir src) ]
+    "#;
+    let value = eval.eval_text(expr, base)?;
+    ensure!(
+        eval.print(value, true)?
+            == r#"[ "yes" false "symlink" { hidden = "symlink"; link = "symlink"; visible = "regular"; } ]"#
+    );
+    let items = eval.store.items();
+    let item = items.first().ok_or_else(|| eyre!("missing source"))?;
+    fs::write(root.join("new"), b"not present at evaluation")?;
+    item.write_nar(io::sink())?;
+    fs::write(root.join("visible"), b"changed")?;
+    ensure!(item.write_nar(io::sink()).is_err());
+    Ok(())
+}
+
+#[test]
+fn repeated_copy_reuses_the_hash_and_detects_changes_when_exporting() -> Result<()> {
+    let arena = Bump::new();
+    let eval = Eval::new(&arena, settings(false), Store::default())?;
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("source");
+    fs::write(&file, "before")?;
+    let path = file.as_os_str().as_bytes();
+    let original = eval.store.copy_path(&eval, path, Pos::NONE)?;
+    fs::write(&file, "after")?;
+    ensure!(original == eval.store.copy_path(&eval, path, Pos::NONE)?);
+    let items = eval.store.items();
+    ensure!(items.len() == 1);
+    ensure!(
+        items
+            .first()
+            .ok_or_else(|| eyre!("missing source"))?
+            .write_nar(io::sink())
+            .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn pure_eval_rejects_local_reads_but_can_reuse_a_known_content_address() -> Result<()> {
+    let arena = Bump::new();
+    let mut eval = Eval::new(&arena, settings(false), Store::default())?;
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("file");
+    fs::write(&file, b"abc")?;
+    let base = dir.path().as_os_str().as_bytes();
+    let expected = eval.eval_text(
+        br#"builtins.path {path = ./file; recursive = false;}"#,
+        base,
+    )?;
+    eval.settings.pure = true;
+    ensure!(eval.eval_text(b"builtins.readFile ./file", base).is_err());
+    ensure!(matches!(
+        eval.eval_text(b"builtins.pathExists ./file", base)?,
+        Value::Bool(false)
+    ));
+    let actual = eval.eval_text(
+        br#"builtins.path {
+        path = ./file; recursive = false;
+        sha256 = "sha256-ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0=";
+    }"#,
+        base,
+    )?;
+    ensure!(eval.print(expected, true)? == eval.print(actual, true)?);
+    Ok(())
+}
+
+#[test]
+fn realisation_only_requests_missing_outputs() -> Result<()> {
+    let arena = Bump::new();
+    let called = Cell::new(false);
+    let store = Store::with_realise(Box::new(|_, contexts, _| {
+        called.set(matches!(contexts, [Context::Output(_, b"missing")]));
+        Ok(())
+    }));
+    let eval = Eval::new(&arena, settings(true), store)?;
+    let out = eval
+        .store
+        .add_text(&eval, "result", b"done", &Default::default(), Pos::NONE)?;
+    let drv = format!(
+        r#"Derive([("out","{}","",""),("missing","","","")],[],[],"system","builder",[],[])"#,
+        std::str::from_utf8(out)?
+    );
+    let path = eval.store.add_text(
+        &eval,
+        "test.drv",
+        drv.as_bytes(),
+        &Default::default(),
+        Pos::NONE,
+    )?;
+    let drv = arena.alloc(Single::Path(path));
+    let available = Context::Output(drv, b"out");
+    eval.store.realise(&eval, &[available], Pos::NONE)?;
+    ensure!(!called.get());
+    eval.store.realise(
+        &eval,
+        &[available, Context::Output(drv, b"missing")],
+        Pos::NONE,
+    )?;
+    ensure!(called.get());
+    Ok(())
+}

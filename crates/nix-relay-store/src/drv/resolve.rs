@@ -5,7 +5,10 @@ use sha2::{Digest, Sha256};
 
 use super::{Derivation, InputOutputs, Result, STORE, aterm, bail, eyre};
 
-const NIX32: &[u8; 32] = b"0123456789abcdfghijklmnpqrsvwxyz";
+use crate::{
+    content::{Method, fixed_output_path},
+    hash::{Algorithm, NIX32},
+};
 const PLACEHOLDER: usize = 53;
 
 pub struct Resolved {
@@ -55,14 +58,13 @@ impl Derivation {
         resolved.fill_in_outputs(name);
         let contents = aterm::unparse(&resolved);
         let file_name = format!("{name}.drv");
-        let kind = resolved
-            .input_srcs
-            .iter()
-            .fold("text".to_owned(), |kind, reference| {
-                format!("{kind}:{reference}")
-            });
         Ok(Resolved {
-            path: store_path(&kind, &Sha256::digest(&contents), &file_name),
+            path: fixed_output_path(
+                &file_name,
+                Method::Text,
+                &Algorithm::Sha256.digest(&contents),
+                &resolved.input_srcs,
+            )?,
             name: file_name,
             contents,
             references: resolved.input_srcs.clone(),

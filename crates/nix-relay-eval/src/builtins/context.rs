@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use nix_relay_store::hash::NIX32;
+use nix_relay_store::content::store_hash;
 
 use super::{Args, prims};
 use crate::{
@@ -76,23 +76,6 @@ fn get_context<'a>(args: &Args<'_, 'a>) -> Result<Value<'a>> {
     })))
 }
 
-fn valid_store_path(path: &[u8]) -> bool {
-    let Some((hash, [b'-', name @ ..])) = path
-        .strip_prefix(b"/nix/store/")
-        .and_then(|s| s.split_at_checked(32))
-    else {
-        return false;
-    };
-    hash.iter().all(|b| NIX32.contains(b))
-        && (1..=211).contains(&name.len())
-        && !matches!(name, b"." | b"..")
-        && !name.starts_with(b".-")
-        && !name.starts_with(b"..-")
-        && name
-            .iter()
-            .all(|b| b.is_ascii_alphanumeric() || b"+-._?=".contains(b))
-}
-
 fn append_context<'a>(args: &Args<'_, 'a>) -> Result<Value<'a>> {
     let s = args.str(
         0,
@@ -107,7 +90,7 @@ fn append_context<'a>(args: &Args<'_, 'a>) -> Result<Value<'a>> {
     for attr in eval.all(paths) {
         let key = eval.symbols.name(attr.name);
         let canonical = path::canonical(key);
-        if !key.starts_with(b"/") || !valid_store_path(&canonical) {
+        if !key.starts_with(b"/") || store_hash(&canonical).is_none() {
             return Err(Error::eval(
                 attr.pos,
                 format!(

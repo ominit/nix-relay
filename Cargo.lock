@@ -1165,6 +1165,7 @@ dependencies = [
  "color-eyre",
  "nix-relay-store",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]
