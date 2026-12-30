@@ -23,7 +23,9 @@ enum Component<'a> {
 fn component(bytes: &[u8]) -> Component<'_> {
     if bytes == b"pre" {
         Component::Pre
-    } else if let Ok(text) = str::from_utf8(bytes) && let Ok(number) = text.parse() {
+    } else if let Ok(text) = str::from_utf8(bytes)
+        && let Ok(number) = text.parse()
+    {
         Component::Number(number)
     } else {
         Component::Text(bytes)
@@ -32,17 +34,20 @@ fn component(bytes: &[u8]) -> Component<'_> {
 
 fn compare_versions<'a>(args: &Args<'_, 'a>) -> Result<Value<'a>> {
     let mut left = components(args.plain_str(
-        0, "while evaluating the first argument passed to builtins.compareVersions",
+        0,
+        "while evaluating the first argument passed to builtins.compareVersions",
     )?);
     let mut right = components(args.plain_str(
-        1, "while evaluating the second argument passed to builtins.compareVersions",
+        1,
+        "while evaluating the second argument passed to builtins.compareVersions",
     )?);
     loop {
         let pair = (left.next(), right.next());
         if pair == (None, None) {
             return Ok(Value::Int(0));
         }
-        let order = component(pair.0.unwrap_or_default()).cmp(&component(pair.1.unwrap_or_default()));
+        let order =
+            component(pair.0.unwrap_or_default()).cmp(&component(pair.1.unwrap_or_default()));
         if !order.is_eq() {
             return Ok(Value::Int(order as i64));
         }
@@ -51,21 +56,31 @@ fn compare_versions<'a>(args: &Args<'_, 'a>) -> Result<Value<'a>> {
 
 fn split_version<'a>(args: &Args<'_, 'a>) -> Result<Value<'a>> {
     let version = args.plain_str(
-        0, "while evaluating the first argument passed to builtins.splitVersion",
+        0,
+        "while evaluating the first argument passed to builtins.splitVersion",
     )?;
-    Ok(args.eval.alloc_list(components(version).map(|part| args.eval.wrap_str(part, &[]).into())))
+    Ok(args
+        .eval
+        .alloc_list(components(version).map(|part| args.eval.wrap_str(part, &[]).into())))
 }
 
 fn parse_drv_name<'a>(args: &Args<'_, 'a>) -> Result<Value<'a>> {
     let text = args.plain_str(
-        0, "while evaluating the first argument passed to builtins.parseDrvName",
+        0,
+        "while evaluating the first argument passed to builtins.parseDrvName",
     )?;
-    let (name, version) = text.windows(2)
+    let (name, version) = text
+        .windows(2)
         .position(|pair| matches!(pair, [b'-', c] if !c.is_ascii_alphabetic()))
         .and_then(|at| text.split_at_checked(at))
-        .map_or((text, b"".as_slice()), |(name, suffix)| (name, suffix.strip_prefix(b"-").unwrap_or_default()));
+        .map_or((text, b"".as_slice()), |(name, suffix)| {
+            (name, suffix.strip_prefix(b"-").unwrap_or_default())
+        });
     Ok(args.eval.attrs_of([
         (args.eval.known.name, args.eval.wrap_str(name, &[]).into()),
-        (args.eval.symbols.intern(b"version"), args.eval.wrap_str(version, &[]).into()),
+        (
+            args.eval.symbols.intern(b"version"),
+            args.eval.wrap_str(version, &[]).into(),
+        ),
     ]))
 }

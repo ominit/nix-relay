@@ -52,13 +52,16 @@ impl Parser<'_> {
                 let group = self.groups;
                 self.groups += 1;
                 let sub = self.expression(depth + 1)?;
-                self.eat(b')').then_some(Expr::Group(group, Box::new(sub)))?
+                self.eat(b')')
+                    .then_some(Expr::Group(group, Box::new(sub)))?
             }
             b'[' => self.bracket()?,
             b'.' => Expr::Byte(ByteSet::all()),
             b'\\' => {
                 let c = self.take()?;
-                b"^$\\.*+?()[{|".contains(&c).then_some(Expr::Byte(ByteSet::single(c)))?
+                b"^$\\.*+?()[{|"
+                    .contains(&c)
+                    .then_some(Expr::Byte(ByteSet::single(c)))?
             }
             b'?' | b'+' | b'*' | b'{' => return None,
             c => Expr::Byte(ByteSet::single(c)),
@@ -83,7 +86,11 @@ impl Parser<'_> {
     fn interval(&mut self) -> Option<(u32, Option<u32>)> {
         let min = self.number()?;
         let max = if self.eat(b',') {
-            if self.input.starts_with(b"}") { None } else { Some(self.number()?) }
+            if self.input.starts_with(b"}") {
+                None
+            } else {
+                Some(self.number()?)
+            }
         } else {
             Some(min)
         };
@@ -106,19 +113,23 @@ impl Parser<'_> {
                 return None;
             }
             first = false;
-            if let [b'[', marker @ (b':' | b'.' | b'='), rest @ ..] = self.input {
+            let lo = if let [b'[', marker @ (b':' | b'.' | b'='), rest @ ..] = self.input {
                 let end = rest.windows(2).position(|w| w == [*marker, b']'])?;
                 let name = rest.get(..end)?;
                 self.input = rest.get(end + 2..)?;
                 if *marker == b':' {
                     named_class(&mut class, name)?;
-                } else {
-                    let byte = collating_element(name)?;
-                    class.add(byte,byte);
+                    continue;
                 }
-                continue;
-            }
-            let lo = self.take()?;
+                let byte = collating_element(name)?;
+                if *marker == b'=' {
+                    class.add(byte, byte);
+                    continue;
+                }
+                byte
+            } else {
+                self.take()?
+            };
             let hi = if matches!(self.input, [b'-', next, ..] if *next != b']') {
                 self.take()?;
                 if matches!(self.input, [b'[', b':' | b'.' | b'=', ..]) {
@@ -157,16 +168,21 @@ fn named_class(set: &mut ByteSet, name: &[u8]) -> Option<()> {
         b"xdigit" => &[(b'0', b'9'), (b'A', b'F'), (b'a', b'f')],
         _ => return None,
     };
-    for &(lo, hi) in ranges {set.add(lo,hi);}
+    for &(lo, hi) in ranges {
+        set.add(lo, hi);
+    }
     Some(())
 }
 
 fn collating_element(name: &[u8]) -> Option<u8> {
-    if let [c] = name && c.is_ascii_alphabetic() {
+    if let [c] = name
+        && c.is_ascii_alphabetic()
+    {
         return Some(*c);
     }
     let names = "NUL SOH STX ETX EOT ENQ ACK alert backspace tab newline vertical-tab form-feed carriage-return SO SI DLE DC1 DC2 DC3 DC4 NAK SYN ETB CAN EM SUB ESC IS4 IS3 IS2 IS1 space exclamation-mark quotation-mark number-sign dollar-sign percent-sign ampersand apostrophe left-parenthesis right-parenthesis asterisk plus-sign comma hyphen period slash zero one two three four five six seven eight nine colon semicolon less-than-sign equals-sign greater-than-sign question-mark commercial-at";
-    let extra = "left-square-bracket backslash right-square-bracket circumflex underscore grave-accent";
+    let extra =
+        "left-square-bracket backslash right-square-bracket circumflex underscore grave-accent";
     let tail = "left-curly-bracket vertical-line right-curly-bracket tilde DEL";
     for (offset, list) in [(0, names), (91, extra), (123, tail)] {
         if let Some(index) = list.split(' ').position(|s| s.as_bytes() == name) {

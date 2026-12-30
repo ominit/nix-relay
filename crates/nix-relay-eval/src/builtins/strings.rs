@@ -34,7 +34,10 @@ fn substring<'a>(args: &Args<'_, 'a>) -> Result<Value<'a>> {
         "while evaluating the first argument (the start offset) passed to builtins.substring",
     )?;
     if start < 0 {
-        return Err(Error::eval(args.pos, "negative start position in 'substring'"));
+        return Err(Error::eval(
+            args.pos,
+            "negative start position in 'substring'",
+        ));
     }
     let len = args.int(
         1,
@@ -54,8 +57,12 @@ fn substring<'a>(args: &Args<'_, 'a>) -> Result<Value<'a>> {
         )?;
         (text, args.eval.alloc_contexts(context))
     };
-    let tail = text.get(usize::try_from(start).unwrap_or(usize::MAX)..).unwrap_or_default();
-    let part = tail.get(..usize::try_from(len).unwrap_or(usize::MAX)).unwrap_or(tail);
+    let tail = text
+        .get(usize::try_from(start).unwrap_or(usize::MAX)..)
+        .unwrap_or_default();
+    let part = tail
+        .get(..usize::try_from(len).unwrap_or(usize::MAX))
+        .unwrap_or(tail);
     Ok(args.eval.wrap_str(part, context))
 }
 
@@ -93,14 +100,25 @@ fn concat_strings_sep<'a>(args: &Args<'_, 'a>) -> Result<Value<'a>> {
             "while evaluating one element of the list of strings to concat passed to builtins.concatStringsSep",
         )?);
     }
-    Ok(args.eval.alloc_str_with(&text, args.eval.alloc_contexts(context)))
+    Ok(args
+        .eval
+        .alloc_str_with(&text, args.eval.alloc_contexts(context)))
 }
 
 fn replace_strings<'a>(args: &Args<'_, 'a>) -> Result<Value<'a>> {
-    let from = args.list(0, "while evaluating the first argument passed to builtins.replaceStrings")?;
-    let to = args.list(1, "while evaluating the second argument passed to builtins.replaceStrings")?;
+    let from = args.list(
+        0,
+        "while evaluating the first argument passed to builtins.replaceStrings",
+    )?;
+    let to = args.list(
+        1,
+        "while evaluating the second argument passed to builtins.replaceStrings",
+    )?;
     if from.len() != to.len() {
-        return Err(Error::eval(args.pos, "'from' and 'to' arguments passed to builtins.replaceStrings have different lengths"));
+        return Err(Error::eval(
+            args.pos,
+            "'from' and 'to' arguments passed to builtins.replaceStrings have different lengths",
+        ));
     }
     let mut replacements = Vec::with_capacity(from.len());
     for (&pattern, &replacement) in from.iter().zip(to) {
@@ -111,12 +129,18 @@ fn replace_strings<'a>(args: &Args<'_, 'a>) -> Result<Value<'a>> {
         )?;
         replacements.push((pattern.text, replacement, None));
     }
-    let input = args.str(2, "while evaluating the third argument passed to builtins.replaceStrings")?;
+    let input = args.str(
+        2,
+        "while evaluating the third argument passed to builtins.replaceStrings",
+    )?;
     let mut context = input.context.to_vec();
     let mut text = Vec::with_capacity(input.text.len());
     let mut rest = input.text;
     loop {
-        if let Some((pattern, slot, cached)) = replacements.iter_mut().find(|(pat, ..)| rest.starts_with(pat)) {
+        if let Some((pattern, slot, cached)) = replacements
+            .iter_mut()
+            .find(|(pat, ..)| rest.starts_with(pat))
+        {
             let replacement = if let Some(bytes) = *cached {
                 bytes
             } else {
@@ -135,11 +159,15 @@ fn replace_strings<'a>(args: &Args<'_, 'a>) -> Result<Value<'a>> {
                 continue;
             }
         }
-        let Some((&byte, tail)) = rest.split_first() else { break };
+        let Some((&byte, tail)) = rest.split_first() else {
+            break;
+        };
         text.push(byte);
         rest = tail;
     }
-    Ok(args.eval.alloc_str_with(&text, args.eval.alloc_contexts(context)))
+    Ok(args
+        .eval
+        .alloc_str_with(&text, args.eval.alloc_contexts(context)))
 }
 
 fn base_name_of<'a>(args: &Args<'_, 'a>) -> Result<Value<'a>> {
@@ -151,7 +179,9 @@ fn base_name_of<'a>(args: &Args<'_, 'a>) -> Result<Value<'a>> {
         args.pos,
         "while evaluating the first argument passed to builtins.baseNameOf",
     )?;
-    Ok(args.eval.wrap_str(path::base_name(text), args.eval.alloc_contexts(context)))
+    Ok(args
+        .eval
+        .wrap_str(path::base_name(text), args.eval.alloc_contexts(context)))
 }
 
 fn dir_of<'a>(args: &Args<'_, 'a>) -> Result<Value<'a>> {
@@ -167,6 +197,10 @@ fn dir_of<'a>(args: &Args<'_, 'a>) -> Result<Value<'a>> {
         args.pos,
         "while evaluating the first argument passed to 'builtins.dirOf'",
     )?;
-    let dir = if text.contains(&b'/') { path::parent(text) } else { b"." };
+    let dir = if text.contains(&b'/') {
+        path::parent(text)
+    } else {
+        b"."
+    };
     Ok(args.eval.wrap_str(dir, args.eval.alloc_contexts(context)))
 }

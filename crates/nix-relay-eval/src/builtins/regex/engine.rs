@@ -8,7 +8,10 @@ pub(super) struct ByteSet {
 
 impl ByteSet {
     pub(super) fn all() -> Self {
-        Self { low: u128::MAX, high: u128::MAX }
+        Self {
+            low: u128::MAX,
+            high: u128::MAX,
+        }
     }
 
     pub(super) fn single(byte: u8) -> Self {
@@ -61,7 +64,12 @@ enum Op {
     End(usize),
     Byte(ByteSet, usize),
     Save(usize, usize),
-    Branch { kind: Choice, first: usize, second: usize, id: usize },
+    Branch {
+        kind: Choice,
+        first: usize,
+        second: usize,
+        id: usize,
+    },
 }
 
 #[derive(Default)]
@@ -74,7 +82,10 @@ pub(super) struct Program {
 
 impl Program {
     pub(super) fn compile(expr: &Expr, groups: usize) -> Option<Self> {
-        let mut program = Self { groups, ..Self::default() };
+        let mut program = Self {
+            groups,
+            ..Self::default()
+        };
         let end = program.push(Op::Accept)?;
         program.entry = program.emit(expr, end)?;
         Some(program)
@@ -92,7 +103,12 @@ impl Program {
     fn branch(&mut self, kind: Choice, first: usize, second: usize) -> Option<usize> {
         let id = self.branches;
         self.branches += 1;
-        self.push(Op::Branch { kind, first, second, id })
+        self.push(Op::Branch {
+            kind,
+            first,
+            second,
+            id,
+        })
     }
 
     fn emit(&mut self, expr: &Expr, next: usize) -> Option<usize> {
@@ -105,7 +121,10 @@ impl Program {
                 let start = self.emit(body, end)?;
                 self.push(Op::Save(group * 2, start))
             }
-            Expr::Sequence(terms) => terms.iter().rev().try_fold(next, |at, term| self.emit(term, at)),
+            Expr::Sequence(terms) => terms
+                .iter()
+                .rev()
+                .try_fold(next, |at, term| self.emit(term, at)),
             Expr::Alternatives(alts) => {
                 let (last, rest) = alts.split_last()?;
                 let mut at = self.emit(last, next)?;
@@ -117,6 +136,7 @@ impl Program {
             }
             Expr::Repeat(body, min, max) => {
                 let mut at = next;
+                let mut required = *min;
                 if let Some(max) = max {
                     for _ in *min..*max {
                         let first = self.emit(body, at)?;
@@ -125,13 +145,22 @@ impl Program {
                 } else {
                     let loop_at = self.branch(Choice::Loop, 0, next)?;
                     let start = self.emit(body, loop_at)?;
-                    let Op::Branch { first, .. } = self.ops.get_mut(loop_at)? else { return None };
+                    let Op::Branch { first, .. } = self.ops.get_mut(loop_at)? else {
+                        return None;
+                    };
                     *first = start;
-                    at = loop_at;
+                    if required == 0 {
+                        at = loop_at;
+                    } else {
+                        required -= 1;
+                        at = start;
+                    }
                 }
-                for _ in 0..*min {
+                for _ in 0..required {
                     let start = self.emit(body, at)?;
-                    if start == at { break; }
+                    if start == at {
+                        break;
+                    }
                     at = start;
                 }
                 Some(at)
@@ -184,7 +213,6 @@ enum Frame {
     Restore(usize, Option<usize>),
     Branch {
         key: usize,
-        previous: Mark,
         pos: usize,
         other: Option<usize>,
         wins: usize,
@@ -202,10 +230,19 @@ pub(super) struct Matcher<'p> {
 
 impl Matcher<'_> {
     pub(super) fn captures(&self) -> impl Iterator<Item = Option<std::ops::Range<usize>>> {
-        self.best.as_chunks::<2>().0.iter().map(|[start, end]| Some((*start)?..(*end)?))
+        self.best
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|[start, end]| Some((*start)?..(*end)?))
     }
 
-    pub(super) fn find(&mut self, input: &[u8], from: usize, whole: bool) -> Option<(usize, usize)> {
+    pub(super) fn find(
+        &mut self,
+        input: &[u8],
+        from: usize,
+        whole: bool,
+    ) -> Option<(usize, usize)> {
         self.memo.dense.clear();
         self.memo.sparse.clear();
         self.frames.clear();
@@ -218,9 +255,17 @@ impl Matcher<'_> {
             let mut wins = 0;
             loop {
                 match *self.program.ops.get(pc)? {
-                    Op::Begin(next) if pos == 0 => { pc = next; continue; }
-                    Op::End(next) if pos == input.len() => { pc = next; continue; }
-                    Op::Byte(set, next) if input.get(pos).is_some_and(|&byte| set.contains(byte)) => {
+                    Op::Begin(next) if pos == 0 => {
+                        pc = next;
+                        continue;
+                    }
+                    Op::End(next) if pos == input.len() => {
+                        pc = next;
+                        continue;
+                    }
+                    Op::Byte(set, next)
+                        if input.get(pos).is_some_and(|&byte| set.contains(byte)) =>
+                    {
                         pos += 1;
                         pc = next;
                         continue;
@@ -231,7 +276,12 @@ impl Matcher<'_> {
                         pc = next;
                         continue;
                     }
-                    Op::Branch {kind, first, second, id} => {
+                    Op::Branch {
+                        kind,
+                        first,
+                        second,
+                        id,
+                    } => {
                         let key = (pos - from) * self.program.branches + id;
                         let mark = self.memo.entry(key);
                         match *mark {
@@ -240,12 +290,19 @@ impl Matcher<'_> {
                                 pc = second;
                                 continue;
                             }
-                            previous => {
+                            previous @ (Mark::New | Mark::Active | Mark::Repeated) => {
                                 self.frames.push(Frame::Branch {
-                                    key, previous, pos, other: Some(second), wins,
+                                    key,
+                                    pos,
+                                    other: Some(second),
+                                    wins,
                                     greedy: kind != Choice::Alternative,
                                 });
-                                *mark = if previous == Mark::New { Mark::Active } else { Mark::Repeated };
+                                *mark = if previous == Mark::New {
+                                    Mark::Active
+                                } else {
+                                    Mark::Repeated
+                                };
                                 pc = first;
                                 continue;
                             }
@@ -263,7 +320,9 @@ impl Matcher<'_> {
                     }
                     Op::Accept | Op::Begin(_) | Op::End(_) | Op::Byte(..) => {}
                 }
-                let Some((next, offset)) = self.backtrack(wins) else { break };
+                let Some((next, offset)) = self.backtrack(wins) else {
+                    break;
+                };
                 pc = next;
                 pos = offset;
             }
@@ -278,12 +337,20 @@ impl Matcher<'_> {
         while let Some(frame) = self.frames.last_mut() {
             match frame {
                 Frame::Restore(slot, old) => *self.slots.get_mut(*slot)? = *old,
-                Frame::Branch { key, previous, pos, other, wins: before, greedy } => {
+                Frame::Branch {
+                    key,
+                    pos,
+                    other,
+                    wins: before,
+                    greedy,
+                } => {
                     let found = wins != *before;
-                    if (!*greedy || !found) && let Some(next) = other.take() {
+                    if (!*greedy || !found)
+                        && let Some(next) = other.take()
+                    {
                         return Some((next, *pos));
                     }
-                    *self.memo.entry(*key) = if *previous == Mark::New { Mark::Done(found) } else { *previous };
+                    *self.memo.entry(*key) = Mark::Done(found);
                 }
             }
             self.frames.pop();
