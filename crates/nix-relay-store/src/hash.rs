@@ -1,14 +1,13 @@
 use std::io::Write;
 
+use aws_lc_rs::digest::{self, Context};
 use base64::{
     Engine, alphabet,
     engine::general_purpose::{GeneralPurpose, NO_PAD},
     prelude::BASE64_STANDARD,
 };
 use color_eyre::eyre::{Result, bail, eyre};
-use md5::Md5;
-use sha1::Sha1;
-use sha2::{Digest as _, Sha256, Sha512};
+use md5::{Digest as _, Md5};
 
 use crate::drv::nix32;
 
@@ -61,9 +60,9 @@ impl Algorithm {
         match self {
             Self::Blake3 => Hasher::Blake3(Box::default()),
             Self::Md5 => Hasher::Md5(Md5::default()),
-            Self::Sha1 => Hasher::Sha1(Sha1::default()),
-            Self::Sha256 => Hasher::Sha256(Sha256::default()),
-            Self::Sha512 => Hasher::Sha512(Sha512::default()),
+            Self::Sha1 => Hasher::Sha(self, Context::new(&digest::SHA1_FOR_LEGACY_USE_ONLY)),
+            Self::Sha256 => Hasher::Sha(self, Context::new(&digest::SHA256)),
+            Self::Sha512 => Hasher::Sha(self, Context::new(&digest::SHA512)),
         }
     }
 
@@ -87,9 +86,7 @@ impl std::str::FromStr for Algorithm {
 pub enum Hasher {
     Blake3(Box<blake3::Hasher>),
     Md5(Md5),
-    Sha1(Sha1),
-    Sha256(Sha256),
-    Sha512(Sha512),
+    Sha(Algorithm, Context),
 }
 
 impl Hasher {
@@ -99,9 +96,7 @@ impl Hasher {
                 state.update(data);
             }
             Self::Md5(state) => state.update(data),
-            Self::Sha1(state) => state.update(data),
-            Self::Sha256(state) => state.update(data),
-            Self::Sha512(state) => state.update(data),
+            Self::Sha(_, state) => state.update(data),
         }
     }
 
@@ -109,9 +104,7 @@ impl Hasher {
         let (algorithm, bytes) = match self {
             Self::Blake3(state) => (Algorithm::Blake3, state.finalize().as_bytes().to_vec()),
             Self::Md5(state) => (Algorithm::Md5, state.finalize().to_vec()),
-            Self::Sha1(state) => (Algorithm::Sha1, state.finalize().to_vec()),
-            Self::Sha256(state) => (Algorithm::Sha256, state.finalize().to_vec()),
-            Self::Sha512(state) => (Algorithm::Sha512, state.finalize().to_vec()),
+            Self::Sha(algorithm, state) => (algorithm, state.finish().as_ref().to_vec()),
         };
         Digest { algorithm, bytes }
     }
@@ -208,6 +201,12 @@ impl Digest {
     pub fn sri(&self) -> String {
         format!("{}-{}", self.algorithm.name(), self.base64())
     }
+}
+
+pub fn sha256(data: impl AsRef<[u8]>) -> Vec<u8> {
+    digest::digest(&digest::SHA256, data.as_ref())
+        .as_ref()
+        .to_vec()
 }
 
 pub fn hex(bytes: &[u8]) -> String {

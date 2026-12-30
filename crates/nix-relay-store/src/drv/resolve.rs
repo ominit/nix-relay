@@ -1,13 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use nix_relay_protocol::Realised;
-use sha2::{Digest, Sha256};
 
 use super::{Derivation, InputOutputs, Result, STORE, aterm, bail, eyre};
 
 use crate::{
     content::{Method, fixed_output_path},
-    hash::{Algorithm, NIX32},
+    hash::{Algorithm, NIX32, hex, sha256},
 };
 const PLACEHOLDER: usize = 53;
 
@@ -88,7 +87,7 @@ impl Derivation {
                 value.clear();
             }
         }
-        let hash = Sha256::digest(aterm::unparse(self));
+        let hash = sha256(aterm::unparse(self));
         for output in deferred {
             let path = store_path(
                 &format!("output:{output}"),
@@ -140,7 +139,7 @@ fn placeholder_hash(drv: &str, output: &str, computed: Option<&[u8]>) -> Result<
             )
         }
     };
-    Ok(Sha256::digest(clear).to_vec())
+    Ok(sha256(clear))
 }
 
 pub fn output_placeholder(drv: &str, outputs: &[&str]) -> Result<String> {
@@ -170,11 +169,9 @@ fn rewrite(value: &[u8], rewrites: &HashMap<Vec<u8>, String>) -> Vec<u8> {
 }
 
 pub fn store_path(kind: &str, hash: &[u8], name: &str) -> String {
-    let hash = hash.iter().fold(String::with_capacity(64), |hex, byte| {
-        format!("{hex}{byte:02x}")
-    });
+    let hash = hex(hash);
     let store = STORE.trim_end_matches('/');
-    let digest = Sha256::digest(format!("{kind}:sha256:{hash}:{store}:{name}"));
+    let digest = sha256(format!("{kind}:sha256:{hash}:{store}:{name}"));
     format!("{STORE}{}-{name}", nix32(&compress(&digest)))
 }
 

@@ -1217,14 +1217,13 @@ dependencies = [
 name = "nix-relay-store"
 version = "0.1.0"
 dependencies = [
+ "aws-lc-rs",
  "base64 0.23.1",
  "blake3",
  "color-eyre",
  "md-5",
  "nix-relay-protocol",
  "serde_json",
- "sha1 0.11.0",
- "sha2",
  "tempfile",
  "tokio",
 ]

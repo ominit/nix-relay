@@ -1,9 +1,7 @@
 use std::collections::BTreeMap;
 
-use sha2::{Digest, Sha256};
-
 use super::{Derivation, InputOutputs, Result, aterm, eyre, output_path_name, store_path};
-use crate::hash::hex;
+use crate::hash::{hex, sha256};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Masked {
@@ -58,7 +56,7 @@ impl Derivation {
                 self.outputs
                     .iter()
                     .map(|(name, output)| {
-                        let hash = Sha256::digest(format!(
+                        let hash = sha256(format!(
                             "fixed:out:{}:{}:{}",
                             output.hash_algo, output.hash, output.path
                         ));
@@ -71,7 +69,7 @@ impl Derivation {
             return Ok(Masked::Unknown);
         }
         Ok(match self.mask_inputs(&mut input)? {
-            Some(masked) => Masked::Derivation(hex(&Sha256::digest(aterm::unparse(&masked)))),
+            Some(masked) => Masked::Derivation(hex(&sha256(aterm::unparse(&masked)))),
             None => Masked::Unknown,
         })
     }
@@ -84,7 +82,7 @@ impl Derivation {
         let Some(masked) = self.mask_inputs(&mut input)? else {
             return Ok(());
         };
-        let hash = Sha256::digest(aterm::unparse(&masked));
+        let hash = sha256(aterm::unparse(&masked));
         for (output, value) in &mut self.outputs {
             let path = store_path(
                 &format!("output:{output}"),
@@ -104,8 +102,5 @@ impl Derivation {
 }
 
 pub fn placeholder(output: &str) -> String {
-    format!(
-        "/{}",
-        super::nix32(&Sha256::digest(format!("nix-output:{output}")))
-    )
+    format!("/{}", super::nix32(&sha256(format!("nix-output:{output}"))))
 }
