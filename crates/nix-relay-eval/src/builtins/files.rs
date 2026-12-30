@@ -284,8 +284,8 @@ fn find_file<'a>(args: &Args<'_, 'a>) -> Result<Value<'a>> {
             return Ok(eval.alloc_path(&file));
         }
     }
-    if name == b"nix/fetchurl.nix" {
-        return Ok(eval.alloc_path(path::FETCHURL));
+    if name.starts_with(b"nix/") {
+        return Ok(eval.alloc_path(&[b"<", name, b">"].concat()));
     }
     let name = String::from_utf8_lossy(name);
     let message = if eval.settings.pure {

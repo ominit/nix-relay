@@ -103,6 +103,9 @@ impl<'a> Store<'a> {
                 kind: b"regular",
             });
         }
+        if path::is_internal(file) {
+            return Err(io::ErrorKind::NotFound.into());
+        }
         let mut file = path::canonical(file);
         'resolve: for _ in 0..1024 {
             let mut current = PathBuf::from("/");

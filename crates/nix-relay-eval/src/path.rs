@@ -1,15 +1,17 @@
 pub const FETCHURL: &[u8] = b"<nix/fetchurl.nix>";
 
+pub fn is_internal(path: &[u8]) -> bool {
+    path.starts_with(b"<nix/")
+}
+
 pub fn external(path: &[u8]) -> &[u8] {
-    if path == FETCHURL {
-        b"/fetchurl.nix"
-    } else {
-        path
-    }
+    path.strip_prefix(b"<nix")
+        .and_then(|path| path.strip_suffix(b">"))
+        .unwrap_or(path)
 }
 
 pub fn canonical(path: &[u8]) -> Vec<u8> {
-    if path == FETCHURL {
+    if is_internal(path) {
         return path.to_vec();
     }
     let mut out = Vec::with_capacity(path.len());
