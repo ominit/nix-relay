@@ -7,7 +7,7 @@ attrs @ {
     attrs
     // builtins.listToAttrs all
     // {
-      all = map (output: output.value) all;
+      all = map (x: x.value) all;
       drvAttrs = attrs;
     };
   all =

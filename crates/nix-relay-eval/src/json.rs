@@ -158,3 +158,6 @@ impl<'a> Json<'_, 'a> {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -37,7 +37,9 @@ fn lang() -> io::Result<()> {
             .env_remove("NO_SUCH_VAR")
             .status()?;
         if !status.success() {
-            return Err(io::Error::other(format!("language tests exited with {status}")));
+            return Err(io::Error::other(format!(
+                "language tests exited with {status}"
+            )));
         }
         return Ok(());
     }
@@ -101,11 +103,17 @@ fn run(dir: &Path) -> io::Result<()> {
     }
     failures.sort();
     if count == 0 {
-        return Err(io::Error::other(format!("no Nix language tests in {}", dir.display())));
+        return Err(io::Error::other(format!(
+            "no Nix language tests in {}",
+            dir.display()
+        )));
     }
     if !failures.is_empty() {
         eprintln!("{}", failures.join("\n"));
-        return Err(io::Error::other(format!("{} of {count} failed", failures.len())));
+        return Err(io::Error::other(format!(
+            "{} of {count} failed",
+            failures.len()
+        )));
     }
     Ok(())
 }
