@@ -4,6 +4,7 @@ members = [
   "crates/nix-relay-perf",
   "crates/nix-relay-protocol",
   "crates/nix-relay-server",
+  "crates/nix-relay-sim",
   "crates/nix-relay-store",
   "crates/nix-relay-worker",
   "crates/nixr",

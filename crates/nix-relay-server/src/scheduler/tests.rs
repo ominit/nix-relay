@@ -6,7 +6,6 @@ mod abandoned;
 mod needs;
 mod priority;
 mod random;
-pub(super) mod simulated;
 
 const CACHE: &str = "http://cache";
 

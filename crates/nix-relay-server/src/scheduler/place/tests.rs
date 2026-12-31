@@ -2,10 +2,40 @@ use nix_relay_protocol::{DrvPath, Load, Sampled, Usage, WorkerInfo};
 
 use super::*;
 use crate::scheduler::tests::{
-    drv, evaluating, info, jobs, path, planned, scheduler_with,
-    simulated::{Machine, learned, step, time_to_build},
-    succeeded, usage,
+    drv, evaluating, info, jobs, path, planned, scheduler_with, succeeded, usage,
 };
+
+struct Machine {
+    name: &'static str,
+    cores: usize,
+    speed: f64,
+}
+
+struct Step {
+    name: &'static str,
+    work: f64,
+    width: usize,
+}
+
+const fn step(name: &'static str, work: f64, width: usize) -> Step {
+    Step { name, work, width }
+}
+
+fn learned(machines: &[Machine], steps: &[Step]) -> History {
+    let mut history = History::default();
+    for step in steps {
+        for machine in machines {
+            let cores = step.width.min(machine.cores) as f64;
+            let usage = Usage {
+                build: Duration::from_secs_f64(step.work / (cores * machine.speed)),
+                cpu_user: Some(Duration::from_secs_f64(step.work / machine.speed)),
+                ..usage(0, 0)
+            };
+            history.record(&path(step.name), machine.name, &usage);
+        }
+    }
+    history
+}
 
 const fn pool(slow: f64) -> [Machine; 2] {
     [
@@ -51,9 +81,6 @@ fn a_slow_machine_takes_the_second_longest_step_only_if_that_ends_sooner() {
     };
     assert_eq!(start(0.7), [(1, path("long")), (2, path("shorter"))]);
     assert_eq!(start(0.3), [(1, path("long"))]);
-    let time = |slow| time_to_build(&pool(slow), &steps).round();
-    assert!((time(0.3) - 1140.0).abs() < 1.0);
-    assert!((time(0.7) - 771.0).abs() < 1.0);
 }
 
 #[test]

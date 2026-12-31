@@ -1214,6 +1214,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "nix-relay-sim"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "color-eyre",
+ "nix-relay-protocol",
+ "nix-relay-server",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "nix-relay-store"
 version = "0.1.0"
 dependencies = [
