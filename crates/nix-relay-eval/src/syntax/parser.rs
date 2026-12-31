@@ -3,7 +3,7 @@
     reason = "every token the grammar does not allow is a syntax error"
 )]
 
-use std::collections::VecDeque;
+use std::collections::{VecDeque, btree_map::Entry};
 
 use super::{
     ast::{
@@ -595,12 +595,12 @@ impl<'t> Parser<'t, '_> {
 
     fn string(&mut self, pos: Pos) -> Result<Expr> {
         let mut parts = Vec::new();
-        if let Token::Str(text) = self.peek()?.clone() {
-            let (text_pos, _) = self.advance()?;
+        if matches!(self.peek()?, Token::Str(_)) {
+            let (pos, text) = self.string_part()?;
             if self.eat(&Token::Quote)? {
-                return Ok(Expr::Str(text));
+                return Ok(text);
             }
-            parts.push((text_pos, Expr::Str(text)));
+            parts.push((pos, text));
         }
         while !self.eat(&Token::Quote)? {
             parts.push(self.string_part()?);
@@ -707,7 +707,7 @@ impl<'t> Parser<'t, '_> {
                 ));
             };
             if let Some(previous) = attrs.attrs.get(&name) {
-                return Err(self.duplicate(&self.symbols.show(name), pos, previous.pos));
+                return Err(self.duplicate(&[name], pos, previous.pos));
             }
             let (kind, value) = match from {
                 None => (AttrKind::Inherited, Expr::Var(pos, name)),
@@ -734,21 +734,21 @@ impl<'t> Parser<'t, '_> {
         value: Expr,
     ) -> Result<()> {
         let mut attrs = attrs;
-        let mut shown = Vec::new();
+        let mut taken = Vec::new();
         let mut path = path.into_iter().peekable();
         while let Some(name) = path.next() {
             let last = path.peek().is_none();
             attrs = match name {
                 AttrName::Static(name) => {
-                    shown.push(self.symbols.show(name));
                     if last {
                         let def = AttrDef {
                             pos,
                             kind: AttrKind::Plain,
                             value,
                         };
-                        return self.add(attrs, &mut shown, name, def);
+                        return self.add(attrs, &mut taken, name, def);
                     }
+                    taken.push(name);
                     let nested = attrs.attrs.entry(name).or_insert_with(|| AttrDef {
                         pos,
                         kind: AttrKind::Plain,
@@ -756,7 +756,7 @@ impl<'t> Parser<'t, '_> {
                     });
                     let previous = nested.pos;
                     let Expr::Attrs(nested) = &mut nested.value else {
-                        return Err(self.duplicate(&shown.join("."), pos, previous));
+                        return Err(self.duplicate(&taken, pos, previous));
                     };
                     nested
                 }
@@ -787,16 +787,20 @@ impl<'t> Parser<'t, '_> {
     fn add(
         &self,
         attrs: &mut Attrs,
-        shown: &mut Vec<String>,
+        taken: &mut Vec<Symbol>,
         name: Symbol,
         def: AttrDef,
     ) -> Result<()> {
-        let Some(existing) = attrs.attrs.get_mut(&name) else {
-            attrs.attrs.insert(name, def);
-            return Ok(());
+        let existing = match attrs.attrs.entry(name) {
+            Entry::Vacant(entry) => {
+                entry.insert(def);
+                return Ok(());
+            }
+            Entry::Occupied(entry) => entry.into_mut(),
         };
+        taken.push(name);
         let (Expr::Attrs(into), Expr::Attrs(from)) = (&mut existing.value, def.value) else {
-            return Err(self.duplicate(&shown.join("."), def.pos, existing.pos));
+            return Err(self.duplicate(taken, def.pos, existing.pos));
         };
         let offset = into.inherit_from.len();
         let from = *from;
@@ -807,16 +811,17 @@ impl<'t> Parser<'t, '_> {
             {
                 *index += offset;
             }
-            shown.push(self.symbols.show(name));
-            self.add(into, shown, name, def)?;
-            shown.pop();
+            self.add(into, taken, name, def)?;
         }
         into.dynamic.extend(from.dynamic);
         into.inherit_from.extend(from.inherit_from);
+        taken.pop();
         Ok(())
     }
 
-    fn duplicate(&self, name: &str, pos: Pos, previous: Pos) -> Box<Error> {
+    fn duplicate(&self, path: &[Symbol], pos: Pos, previous: Pos) -> Box<Error> {
+        let path: Vec<_> = path.iter().map(|name| self.symbols.show(*name)).collect();
+        let name = path.join(".");
         let at = self
             .sources
             .locate(previous)

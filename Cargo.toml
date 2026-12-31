@@ -97,6 +97,7 @@ color-eyre = "0.6.5"
 futures-util = { version = "0.3.34", features = ["sink"] }
 hmac = "0.13.0"
 md-5 = "0.11.0"
+memchr = "2.8.4"
 reqwest = "0.13.5"
 rustc-hash = "2.1.5"
 serde = { features = ["derive"], version = "1.0.230" }

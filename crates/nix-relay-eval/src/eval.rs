@@ -488,34 +488,33 @@ impl<'a> Eval<'a> {
     }
 
     fn attrs(&self, expr: &'a AttrsExpr<'a>, env: &'a Env<'a>) -> Result<Value<'a>> {
-        let mut attrs = Vec::with_capacity(expr.attrs.len() + expr.dynamic.len());
-        let mut inner = env;
-        if expr.recursive {
-            inner = self.recursive_env(expr, env);
-            for (index, def) in expr.attrs.iter().enumerate() {
-                if let Some(value) = inner.slot(index) {
-                    attrs.push(Attr {
-                        name: def.name,
-                        pos: def.pos,
-                        value,
-                    });
-                }
-            }
-            if expr.overrides {
-                self.apply_overrides(expr, inner, &mut attrs)?;
-            }
+        let (inner, defined): (_, &'a [Attr<'a>]) = if expr.recursive {
+            let inner = self.recursive_env(expr, env);
+            let defs = expr.attrs.iter().zip(inner.slots).map(|(def, slot)| Attr {
+                name: def.name,
+                pos: def.pos,
+                value: slot.get().unwrap_or(Slot::Ready(Value::Null)),
+            });
+            (inner, self.arena.alloc_slice_fill_iter(defs))
         } else {
             let from = self.inherit_env(expr, env);
-            for def in expr.attrs {
-                let scope = if def.scope == Scope::From { from } else { env };
-                attrs.push(Attr {
-                    name: def.name,
-                    pos: def.pos,
-                    value: self.delay(&def.value, scope),
-                });
-            }
+            let defs = expr.attrs.iter().map(|def| Attr {
+                name: def.name,
+                pos: def.pos,
+                value: self.delay(
+                    &def.value,
+                    if def.scope == Scope::From { from } else { env },
+                ),
+            });
+            (env, self.arena.alloc_slice_fill_iter(defs))
+        };
+        if !expr.overrides && expr.dynamic.is_empty() {
+            return Ok(Value::Attrs(Attrs::from_sorted(self.arena, defined)));
         }
-        let ordered = !expr.overrides && expr.dynamic.is_empty();
+        let mut attrs = defined.to_vec();
+        if expr.overrides {
+            self.apply_overrides(expr, inner, &mut attrs)?;
+        }
         for dynamic in expr.dynamic {
             let name = self.eval(&dynamic.name, inner)?;
             if matches!(name, Value::Null) {
@@ -547,14 +546,7 @@ impl<'a> Eval<'a> {
                 value: self.delay(&dynamic.value, inner),
             });
         }
-        Ok(if ordered {
-            Value::Attrs(Attrs::from_sorted(
-                self.arena,
-                self.arena.alloc_slice_copy(&attrs),
-            ))
-        } else {
-            self.alloc_attrs(attrs)
-        })
+        Ok(self.alloc_attrs(attrs))
     }
 
     fn apply_overrides(

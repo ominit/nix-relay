@@ -15,8 +15,20 @@ pub struct Attr<'a> {
 }
 
 pub struct Attrs<'a> {
+    top: &'a [Attr<'a>],
+    below: Option<&'a Below<'a>>,
+}
+
+struct Below<'a> {
     layers: &'a [&'a [Attr<'a>]],
     flat: OnceCell<&'a [Attr<'a>]>,
+}
+
+fn find<'a>(layer: &'a [Attr<'a>], name: Symbol) -> Option<&'a Attr<'a>> {
+    layer
+        .binary_search_by_key(&name, |attr| attr.name)
+        .ok()
+        .and_then(|index| layer.get(index))
 }
 
 impl<'a> Attrs<'a> {
@@ -27,17 +39,17 @@ impl<'a> Attrs<'a> {
 
     pub fn from_sorted(arena: &'a Bump, attrs: &'a [Attr<'a>]) -> &'a Self {
         arena.alloc(Self {
-            layers: arena.alloc_slice_copy(&[attrs]),
-            flat: OnceCell::from(attrs),
+            top: attrs,
+            below: None,
         })
     }
 
     pub fn get(&self, name: Symbol) -> Option<&'a Attr<'a>> {
-        self.layers.iter().find_map(|layer| {
-            layer
-                .binary_search_by_key(&name, |attr| attr.name)
-                .ok()
-                .and_then(|index| layer.get(index))
+        find(self.top, name).or_else(|| {
+            self.below?
+                .layers
+                .iter()
+                .find_map(|layer| find(layer, name))
         })
     }
 
@@ -53,32 +65,34 @@ impl<'a> Attrs<'a> {
             return over;
         }
         let top = over.all(arena);
-        if self.layers.len() >= MAX_LAYERS || self.upper_bound() < SMALL.max(top.len() * 4) {
+        let below = self.below.map_or(&[][..], |below| below.layers);
+        let size = self.top.len() + below.iter().map(|layer| layer.len()).sum::<usize>();
+        if below.len() + 1 >= MAX_LAYERS || size < SMALL.max(top.len() * 4) {
             return Self::from_sorted(arena, merge(arena, top, self.all(arena)));
         }
-        let layers = [&[top], self.layers].concat();
-        let layers = arena.alloc_slice_copy(&layers);
+        let layers = [&[self.top], below].concat();
         arena.alloc(Self {
-            layers,
-            flat: OnceCell::new(),
+            top,
+            below: Some(arena.alloc(Below {
+                layers: arena.alloc_slice_copy(&layers),
+                flat: OnceCell::new(),
+            })),
         })
     }
 
-    fn upper_bound(&self) -> usize {
-        self.layers.iter().map(|layer| layer.len()).sum()
-    }
-
     pub fn is_empty(&self) -> bool {
-        self.layers.iter().all(|layer| layer.is_empty())
+        self.top.is_empty()
     }
 
     pub fn all(&self, arena: &'a Bump) -> &'a [Attr<'a>] {
-        self.flat.get_or_init(|| {
-            self.layers
+        let Some(below) = self.below else {
+            return self.top;
+        };
+        below.flat.get_or_init(|| {
+            below
+                .layers
                 .iter()
-                .copied()
-                .reduce(|over, under| merge(arena, over, under))
-                .unwrap_or_default()
+                .fold(self.top, |over, under| merge(arena, over, under))
         })
     }
 }

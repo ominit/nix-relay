@@ -1,3 +1,5 @@
+use memchr::{memchr2, memchr3, memmem};
+
 use crate::{
     error::{Error, Result},
     pos::{Pos, Source},
@@ -196,12 +198,12 @@ fn float_len(text: &[u8]) -> usize {
 }
 
 fn block_comment_len(text: &[u8]) -> Option<usize> {
-    let end = after(text, 2).windows(2).position(|w| w == b"*/")?;
+    let end = memmem::find(after(text, 2), b"*/")?;
     Some(2 + end + 2)
 }
 
 fn unescape(text: &[u8]) -> Vec<u8> {
-    if !text.iter().any(|c| matches!(c, b'\\' | b'\r')) {
+    if memchr2(b'\\', b'\r', text).is_none() {
         return text.to_vec();
     }
     let mut out = Vec::with_capacity(text.len());
@@ -281,7 +283,7 @@ impl<'t> Lexer<'t> {
                 [b' ' | b'\t' | b'\r' | b'\n', ..] => {
                     run(text, |c| matches!(c, b' ' | b'\t' | b'\r' | b'\n'))
                 }
-                [b'#', ..] => run(text, |c| !matches!(c, b'\r' | b'\n')),
+                [b'#', ..] => memchr2(b'\r', b'\n', text).unwrap_or(text.len()),
                 [b'/', b'*', ..] => match block_comment_len(text) {
                     Some(len) => len,
                     None => return,
@@ -436,7 +438,7 @@ impl<'t> Lexer<'t> {
                 [b'$', b'"', ..] => 1,
                 [b'$', b'{' | b'\\', ..] | [b'"' | b'$' | b'\\'] | [b'"', ..] | [] => break,
                 [b'$' | b'\\', _, ..] => 2,
-                rest => run(rest, |c| !matches!(c, b'$' | b'"' | b'\\')),
+                rest => memchr3(b'$', b'"', b'\\', rest).unwrap_or(rest.len()),
             };
         }
         if len > 0 {
@@ -472,7 +474,7 @@ impl<'t> Lexer<'t> {
             len += match after(text, len) {
                 [b'$', b'{' | b'\'', ..] | [b'\'', b'\'' | b'$', ..] | [b'$' | b'\''] | [] => break,
                 [b'$' | b'\'', _, ..] => 2,
-                rest => run(rest, |c| !matches!(c, b'$' | b'\'')),
+                rest => memchr2(b'$', b'\'', rest).unwrap_or(rest.len()),
             };
         }
         if len > 0 {

@@ -1152,6 +1152,7 @@ version = "0.1.0"
 dependencies = [
  "bumpalo",
  "color-eyre",
+ "memchr",
  "nix-relay-store",
  "rustc-hash",
  "serde_json",
