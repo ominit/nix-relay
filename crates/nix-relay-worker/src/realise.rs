@@ -1,6 +1,7 @@
 use std::{
     collections::BTreeMap,
     path::Path,
+    sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
 
@@ -11,6 +12,8 @@ use serde::Deserialize;
 use tokio::{process::Command, sync::oneshot};
 
 use crate::{daemon, jobs::Context, nix, roots::Roots, sample::Sampler};
+
+const MOST_KILLED: usize = 3;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -237,33 +240,45 @@ impl Context {
 
     async fn run_build(&self, drv: &str, resolved: Option<&Target>) -> Result<Built> {
         let target = resolved.map_or(drv, |target| &target.resolved.path);
-        let mut command = self.nix_build(target, "1");
-        command.arg("--print-build-logs");
+        let mut options = vec!["--print-build-logs"];
         if let Some(Target { resolved, floating }) = resolved {
             if self.fallback {
-                command.arg("--fallback");
+                options.push("--fallback");
             }
             if !resolved.impure && !floating.is_empty() {
                 if let Some(built) = self.substitute_floating(target, floating).await? {
                     return Ok(built);
                 }
-                command.args(["--option", "substitute", "false"]);
+                options.extend(["--option", "substitute", "false"]);
             }
         }
-        let name = drv.to_owned();
-        let sampler = Sampler::start(target, self.ledger.clone());
-        let stdout = nix::run(command, &self.out, move |line| {
-            Some(WorkerMessage::BuildLog {
-                drv: name.clone(),
-                line,
+        let mut tries = 1;
+        loop {
+            let mut command = self.nix_build(target, "1");
+            command.args(&options);
+            let killed = AtomicBool::new(false);
+            let sampler = Sampler::start(target, self.ledger.clone());
+            let ran = nix::run(command, &self.out, |line| {
+                if was_killed(&line) {
+                    killed.store(true, Ordering::Relaxed);
+                }
+                Some(WorkerMessage::BuildLog {
+                    drv: drv.to_owned(),
+                    line,
+                })
             })
-        })
-        .await?;
-        let sampled = sampler.finish().await;
-        Ok(Built {
-            sampled,
-            ..Built::parse(&stdout)?
-        })
+            .await;
+            let sampled = sampler.finish().await;
+            if ran.is_err() && killed.into_inner() && tries < MOST_KILLED {
+                tracing::warn!(%drv, "building it again, because its builder was killed");
+                tries += 1;
+                continue;
+            }
+            return Ok(Built {
+                sampled,
+                ..Built::parse(&ran?)?
+            });
+        }
     }
 
     async fn substitute_floating(&self, drv: &str, outputs: &[String]) -> Result<Option<Built>> {
@@ -309,6 +324,11 @@ impl Context {
             std::slice::from_ref(&self.cache_url)
         }
     }
+}
+
+fn was_killed(line: &str) -> bool {
+    line.trim_start()
+        .starts_with("Reason: builder failed due to signal 9")
 }
 
 #[cfg(test)]

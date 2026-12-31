@@ -137,6 +137,12 @@
             assert "about to fail" in out
             assert "broken.drv failed on" in out
 
+        with subtest("a step that Nix kills for closing its output is tried again"):
+            out = client.fail("cd /root/proj && nixr build .#killed 2>&1")
+            print(out)
+            assert out.count("builder failed due to signal 9") == 3, out
+            assert "killed.drv failed on" in out
+
         with subtest("garbage collection on the cache host keeps what a running build needs"):
             roots = "/nix/var/nix/gcroots/nix-relay/cachehost/builds"
             builder.succeed("systemctl stop nix-relay-worker")

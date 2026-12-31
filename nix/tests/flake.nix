@@ -16,6 +16,7 @@
     mid = mk "mid" [leaf1 leaf2] {};
     top = mk "top" [mid leaf3 leaf4] {};
     broken = mk "broken" [leaf1] {args = ["-c" "echo about to fail; exit 3"];};
+    killed = mk "killed" [] {args = ["-c" "exec >&- 2>&-; i=0; while [ $i -lt 9999999 ]; do i=$((i + 1)); done"];};
     gcInput = mk "gc-input" [] {};
     gate = mk "gate" [gcInput] {requiredSystemFeatures = ["gc-gate"];};
     gated = mk "gated" [gate] {};
@@ -81,7 +82,7 @@
     ] {};
   in {
     packages.${system} = {
-      inherit top broken busy endless waiting gated multi rev caTop awayTop dynamic flakyTop cutoffTop impure fetched imports;
+      inherit top broken killed busy endless waiting gated multi rev caTop awayTop dynamic flakyTop cutoffTop impure fetched imports;
       default = top;
     };
   };
