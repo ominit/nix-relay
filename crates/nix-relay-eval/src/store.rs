@@ -1,11 +1,4 @@
-use std::{
-    cell::RefCell,
-    collections::BTreeSet,
-    fs,
-    path::PathBuf,
-    process::Command,
-    rc::Rc,
-};
+use std::{cell::RefCell, collections::BTreeSet, fs, path::PathBuf, process::Command, rc::Rc};
 
 use nix_relay_store::{
     content::{Method, fixed_output_path, store_hash},
@@ -133,10 +126,14 @@ impl<'a> Store<'a> {
                     .collect::<BTreeSet<_>>()
             })
             .unwrap_or_default();
+        self.known_references(root, refs.clone());
+        refs
+    }
+
+    pub(crate) fn known_references(&self, root: &[u8], references: BTreeSet<String>) {
         self.external_refs
             .borrow_mut()
-            .insert(root.to_vec(), refs.clone());
-        refs
+            .insert(root.to_vec(), references);
     }
 
     pub(crate) fn present(&self, path: &[u8]) -> bool {

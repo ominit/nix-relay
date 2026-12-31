@@ -82,6 +82,7 @@
               ];
               DynamicUser = true;
               StateDirectory = "nix-relay";
+              CacheDirectory = "nix-relay-worker";
               Restart = "always";
               RestartSec = 5;
             };

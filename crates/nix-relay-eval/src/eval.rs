@@ -28,7 +28,12 @@ pub use compare::as_float;
 
 const MAX_DEPTH: usize = 400_000;
 
-pub type AskNix = dyn Fn(&str) -> Result<String, String>;
+pub struct Question<'q> {
+    pub expr: &'q str,
+    pub pinned: bool,
+}
+
+pub type AskNix = dyn Fn(Question<'_>) -> Result<String, String>;
 pub type Created = dyn Fn(&str, &[u8]);
 
 pub struct Settings {

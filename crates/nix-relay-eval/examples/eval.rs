@@ -27,9 +27,9 @@ fn run(args: &[std::ffi::OsString]) -> bool {
         log: Box::new(|line| {
             let _ = writeln!(std::io::stderr(), "{line}");
         }),
-        ask_nix: Box::new(|expr| {
+        ask_nix: Box::new(|question| {
             let output = std::process::Command::new("nix")
-                .args(["eval", "--json", "--impure", "--expr", expr])
+                .args(["eval", "--json", "--impure", "--expr", question.expr])
                 .output()
                 .map_err(|error| error.to_string())?;
             if output.status.success() {

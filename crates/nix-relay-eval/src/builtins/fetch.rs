@@ -6,12 +6,12 @@ use nix_relay_store::{
 };
 use serde_json::Value as Json;
 
-use super::{Args, prims};
+use super::{Args, PrimDef, prims};
 use crate::{
-    error::{Error, Result},
-    eval::Contexts,
+    error::{Context as _, Error, Result},
+    eval::{Contexts, Question},
     path,
-    value::{Context, Slot, Value},
+    value::{Context, Prim, Slot, Value},
 };
 
 prims! {
@@ -128,11 +128,11 @@ fn stored_tree<'a>(args: &Args<'_, 'a>) -> Result<Option<Value<'a>>> {
     };
     let digest = Digest::parse(&hash, Some(Algorithm::Sha256))
         .map_err(|error| Error::eval(args.pos, format!("{error:#}")))?;
-    let known = fixed_output_path("source", Method::NixArchive, &digest, &BTreeSet::new())
-        .map_err(|error| Error::eval(args.pos, format!("{error:#}")))?;
-    if known != source || !eval.store.present(source.as_bytes()) {
+    if !has_no_references(&source, &digest) || !eval.store.present(source.as_bytes()) {
         return Ok(None);
     }
+    eval.store
+        .known_references(source.as_bytes(), BTreeSet::new());
     let number = |name: &[u8]| -> Result<Option<i64>> {
         let Some(slot) = attrs.value(eval.symbols.intern(name)) else {
             return Ok(None);
@@ -193,12 +193,51 @@ pub fn date(seconds: i64) -> String {
     )
 }
 
+fn has_no_references(path: &str, digest: &Digest) -> bool {
+    fixed_output_path("source", Method::NixArchive, digest, &BTreeSet::new())
+        .is_ok_and(|known| known == path)
+}
+
+fn is_pinned(argument: &Json) -> bool {
+    let text = |name: &str| argument.get(name).and_then(Json::as_str);
+    let is_commit = |rev: &str| {
+        matches!(rev.len(), 40 | 64) && rev.bytes().all(|byte| byte.is_ascii_hexdigit())
+    };
+    text("type") != Some("indirect")
+        && (text("rev").is_some_and(is_commit)
+            || ["narHash", "sha256"]
+                .iter()
+                .any(|hash| text(hash).is_some_and(|hash| !hash.is_empty())))
+}
+
+const FETCH: PrimDef = PrimDef {
+    name: "fetchTree",
+    arity: 1,
+    run: |eval, slots, pos| {
+        let args = Args { eval, slots, pos };
+        let expr = args.plain_str(0, "while fetching a source again")?;
+        let answer = answer(&args, &String::from_utf8_lossy(expr), false)?;
+        match answer.get("path").and_then(Json::as_str) {
+            Some(path) => Ok(store_string(&args, path.as_bytes())),
+            None => Err(Error::eval(pos, "Nix did not say where the source is")),
+        }
+    },
+};
+
+fn answer(args: &Args<'_, '_>, expr: &str, pinned: bool) -> Result<serde_json::Map<String, Json>> {
+    let shown = (args.eval.settings.ask_nix)(Question { expr, pinned })
+        .map_err(|error| Error::eval(args.pos, error))?;
+    serde_json::from_str(&shown)
+        .map_err(|error| Error::eval(args.pos, format!("reading Nix's answer: {error}")))
+}
+
 fn ask_nix<'a>(args: &Args<'_, 'a>, builtin: &str) -> Result<Value<'a>> {
     let eval = args.eval;
     let mut json = Vec::new();
     let mut contexts = Contexts::new();
     eval.write_json(&mut json, args.value(0)?, &mut contexts, args.pos, false)?;
     let json = eval.store.realise(eval, &contexts, json, args.pos)?;
+    let pinned = serde_json::from_slice(&json).is_ok_and(|argument| is_pinned(&argument));
     let mut text = Vec::new();
     crate::json::quote(&mut text, &json, args.pos)?;
     let text = String::from_utf8_lossy(&text).replace("${", "\\${");
@@ -209,21 +248,32 @@ fn ask_nix<'a>(args: &Args<'_, 'a>, builtin: &str) -> Result<Value<'a>> {
          else if builtins.isString result && builtins.hasContext result \
          then {{ path = result; }} else {{ value = result; }}"
     );
-    let shown = (eval.settings.ask_nix)(&expr).map_err(|error| {
-        Error::eval(args.pos, error).traced(
-            args.pos,
-            format!("while calling the '{builtin}' builtin through Nix"),
-        )
+    let mut answer = answer(args, &expr, pinned).trace(args.pos, || {
+        format!("while calling the '{builtin}' builtin through Nix")
     })?;
-    let mut answer: serde_json::Map<String, Json> = serde_json::from_str(&shown)
-        .map_err(|error| Error::eval(args.pos, format!("reading Nix's answer: {error}")))?;
-    let path = answer
-        .get("path")
-        .and_then(Json::as_str)
-        .map(|path| store_string(args, path.as_bytes()));
-    match (path, answer.remove("attrs"), answer.remove("value")) {
+    let attrs = answer.remove("attrs");
+    let path = answer.get("path").and_then(Json::as_str).map(|path| {
+        if let Some(hash) = attrs
+            .as_ref()
+            .and_then(|attrs| attrs.get("narHash")?.as_str())
+            && let Ok(digest) = Digest::parse(hash, Some(Algorithm::Sha256))
+            && has_no_references(path, &digest)
+        {
+            eval.store
+                .known_references(path.as_bytes(), BTreeSet::new());
+        }
+        if !pinned || eval.store.present(path.as_bytes()) {
+            return Slot::Ready(store_string(args, path.as_bytes()));
+        }
+        let fetch = Value::Prim(eval.arena.alloc(Prim {
+            def: &FETCH,
+            args: &[],
+        }));
+        eval.defer(fetch.into(), &[eval.alloc_str(expr.as_bytes()).into()])
+    });
+    match (path, attrs, answer.remove("value")) {
         (Some(path), Some(Json::Object(attrs)), _) => {
-            let mut all = vec![(eval.known.out_path, Slot::Ready(path))];
+            let mut all = vec![(eval.known.out_path, path)];
             for (name, value) in attrs {
                 all.push((
                     eval.symbols.intern(name.as_bytes()),
@@ -232,7 +282,7 @@ fn ask_nix<'a>(args: &Args<'_, 'a>, builtin: &str) -> Result<Value<'a>> {
             }
             Ok(eval.attrs_of(all))
         }
-        (Some(path), ..) => Ok(path),
+        (Some(path), ..) => eval.force_at(path, args.pos),
         (None, _, value) => Ok(plain(args, value.unwrap_or_default())),
     }
 }
@@ -268,3 +318,6 @@ fn plain<'a>(args: &Args<'_, 'a>, json: Json) -> Value<'a> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

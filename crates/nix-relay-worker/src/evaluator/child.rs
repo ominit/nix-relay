@@ -10,14 +10,17 @@ use color_eyre::eyre::{Result, WrapErr, bail, eyre};
 use nix_relay_eval::{
     Bump,
     error::{self as eval, Error},
-    eval::{Eval, Settings},
+    eval::{Eval, Question, Settings},
     installable::Outputs,
     pos::Pos,
     store::Store,
     value::{Context, Single},
 };
 
-use super::wire::{self, Answer, Output, Request};
+use super::{
+    answers::Answers,
+    wire::{self, Answer, Output, Request},
+};
 use crate::machine::memory;
 
 pub const COMMAND: &str = "evaluate";
@@ -206,13 +209,28 @@ fn export(store: &Store<'_>, paths: &BTreeSet<String>, pipes: &Rc<Pipes>) -> io:
     Ok(())
 }
 
-fn ask_nix(expr: &str) -> Result<String, String> {
+fn ask_nix(Question { expr, pinned }: Question<'_>) -> Result<String, String> {
+    let remembered = std::env::var_os("CACHE_DIRECTORY")
+        .filter(|_| pinned)
+        .map(|directory| Answers::new(directory.into()));
+    if let Some(answer) = remembered.as_ref().and_then(|answers| answers.get(expr)) {
+        return Ok(answer);
+    }
     let output = Command::new("nix")
         .args(["eval", "--json", "--expr", expr])
         .output()
         .map_err(|error| format!("starting nix eval: {error}"))?;
-    if output.status.success() {
-        return String::from_utf8(output.stdout).map_err(|error| error.to_string());
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).into_owned());
     }
-    Err(String::from_utf8_lossy(&output.stderr).into_owned())
+    let answer = String::from_utf8(output.stdout).map_err(|error| error.to_string())?;
+    if let Some(answers) = remembered
+        && let Err(error) = answers.remember(expr, &answer)
+    {
+        let _ = writeln!(
+            io::stderr(),
+            "warning: remembering a pinned source failed: {error}"
+        );
+    }
+    Ok(answer)
 }
