@@ -1,5 +1,3 @@
-use std::time::Duration;
-
 use super::*;
 
 fn add(runs: &mut Runs, name: &str, machine: &str, cpu: f64) {
@@ -84,4 +82,19 @@ fn a_machine_with_little_to_compare_has_no_speed_yet() {
         add(&mut runs, name, "m", 1.0);
     }
     assert!(speeds(&runs).is_empty());
+}
+
+#[test]
+fn tiny_steps_say_nothing_about_a_machines_speed() {
+    let mut runs = Runs::new();
+    for name in ["a", "b", "c", "d", "e"] {
+        add(&mut runs, name, "m", 0.01);
+        add(&mut runs, name, "other", 0.02);
+    }
+    assert!(speeds(&runs).is_empty());
+    for name in ["f", "g", "h"] {
+        add(&mut runs, name, "m", 10.0);
+        add(&mut runs, name, "other", 10.0);
+    }
+    assert!((ratio(&runs, "m", "other") - 1.0).abs() < 1e-6);
 }

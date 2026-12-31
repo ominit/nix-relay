@@ -1,9 +1,13 @@
-use std::collections::{BTreeMap, VecDeque};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    time::Duration,
+};
 
 use super::{Run, Runs};
 
 const ROUNDS: usize = 10;
 const ENOUGH: usize = 3;
+const LEAST_CPU: Duration = Duration::from_secs(1);
 
 pub fn speeds(runs: &Runs) -> BTreeMap<String, f64> {
     let shared: Vec<Vec<(&str, f64)>> = runs
@@ -33,7 +37,7 @@ fn costs(runs: &VecDeque<Run>) -> Vec<(&str, f64)> {
     let mut quiet: BTreeMap<&str, Vec<f64>> = BTreeMap::new();
     let mut logs: BTreeMap<&str, Vec<f64>> = BTreeMap::new();
     for run in runs {
-        if let Some(cpu) = run.cpu.filter(|cpu| !cpu.is_zero()) {
+        if let Some(cpu) = run.cpu.filter(|cpu| *cpu >= LEAST_CPU) {
             let logs = if run.is_quiet() {
                 &mut quiet
             } else {
