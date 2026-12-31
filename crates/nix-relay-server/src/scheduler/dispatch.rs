@@ -75,8 +75,8 @@ impl Scheduler {
             }
             let worker = match self.place(node, &claims) {
                 Some(Place::Now(worker)) => worker,
-                Some(Place::Later(worker)) => {
-                    self.hold(node, worker, &mut claims);
+                Some(Place::Later(worker, ends)) => {
+                    self.hold(node, worker, ends, &mut claims);
                     continue;
                 }
                 None => {

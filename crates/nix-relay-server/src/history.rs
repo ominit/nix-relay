@@ -36,6 +36,7 @@ pub struct History {
     runs: Runs,
     speeds: BTreeMap<String, f64>,
     average: Option<Duration>,
+    usual_millicores: u64,
     learned: usize,
     new: usize,
     journal: Option<Journal>,
@@ -45,6 +46,7 @@ pub struct History {
 pub struct Estimate {
     pub time: Duration,
     pub millicores: Option<u64>,
+    pub usual_millicores: u64,
     pub memory: Option<u64>,
     average: Option<Took>,
     machines: BTreeMap<String, Took>,
@@ -57,10 +59,6 @@ pub struct Took {
 }
 
 impl Estimate {
-    pub const fn is_known(&self) -> bool {
-        self.average.is_some()
-    }
-
     pub fn on(&self, machine: &str) -> Option<Took> {
         self.machines.get(machine).copied()
     }
@@ -109,6 +107,7 @@ impl History {
         self.average = self
             .mean(self.runs.values().flatten())
             .and_then(|took| took.total());
+        self.usual_millicores = usual_millicores(self.runs.values().flatten());
         self.learned = self.runs.values().map(VecDeque::len).sum();
         self.new = 0;
     }
@@ -128,6 +127,7 @@ impl History {
                 .or(self.average)
                 .unwrap_or(UNKNOWN_TIME),
             millicores: runs().filter_map(Run::millicores).max(),
+            usual_millicores: self.usual_millicores,
             memory: runs().filter_map(|run| run.memory).max(),
             average,
             machines: machines
@@ -158,6 +158,22 @@ fn mean<'a>(runs: impl IntoIterator<Item = &'a Run>, speed: impl Fn(&Run) -> f64
     })
 }
 
+fn usual_millicores<'a>(runs: impl Iterator<Item = &'a Run>) -> u64 {
+    let (mut cpu, mut time) = (Duration::ZERO, Duration::ZERO);
+    for run in runs {
+        if let Some(used) = run.cpu {
+            cpu = cpu.saturating_add(used);
+            time = time.saturating_add(run.undisturbed());
+        }
+    }
+    millicores(cpu, time).unwrap_or_default()
+}
+
+fn millicores(cpu: Duration, time: Duration) -> Option<u64> {
+    let millicores = (cpu.as_nanos() * 1000).checked_div(time.as_nanos())?;
+    u64::try_from(millicores).ok()
+}
+
 impl Took {
     fn total(self) -> Option<Duration> {
         Duration::try_from_secs_f64(self.transfer + self.build).ok()
@@ -177,9 +193,7 @@ impl Run {
     }
 
     fn millicores(&self) -> Option<u64> {
-        let time = self.undisturbed().as_nanos();
-        let millicores = (self.cpu?.as_nanos() * 1000).checked_div(time)?;
-        u64::try_from(millicores).ok()
+        millicores(self.cpu?, self.undisturbed())
     }
 }
 

@@ -10,7 +10,7 @@ const CLOSE: f64 = 1.1;
 
 pub enum Place {
     Now(WorkerId),
-    Later(WorkerId),
+    Later(WorkerId, Duration),
 }
 
 impl Worker {
@@ -45,18 +45,17 @@ impl Scheduler {
             .map(|(id, w)| (id, w, w.time_beside(node, &self.history, w.load())))
             .collect();
         let soonest = times.iter().map(|&(.., time)| time).min()?;
-        if node.estimate.is_known()
-            && let Some((later, id)) = full
-                .into_iter()
-                .filter_map(|(id, w)| {
-                    let (wait, load) = w.room_later(node, claims.get(&id), self.now)?;
-                    let time = w.time_beside(node, &self.history, load);
-                    Some((wait.saturating_add(time), id))
-                })
-                .min()
+        if let Some((later, id)) = full
+            .into_iter()
+            .filter_map(|(id, w)| {
+                let (wait, load) = w.room_later(node, claims.get(&id), self.now)?;
+                let time = w.time_beside(node, &self.history, load);
+                Some((wait.saturating_add(time), id))
+            })
+            .min()
             && is_clearly_sooner(later, soonest)
         {
-            return Some(Place::Later(id));
+            return Some(Place::Later(id, later));
         }
         times
             .into_iter()

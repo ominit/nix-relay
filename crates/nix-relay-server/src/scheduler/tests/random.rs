@@ -299,7 +299,7 @@ impl World {
                 for (id, worker) in self.s.builders(node) {
                     let place = self.s.place(node, &BTreeMap::new());
                     assert!(
-                        !worker.running.is_empty() || matches!(place, Some(Place::Later(_))),
+                        !worker.running.is_empty() || matches!(place, Some(Place::Later(..))),
                         "{drv} waits for idle {id}"
                     );
                     let same = worker.running.get(drv);
@@ -312,7 +312,7 @@ impl World {
             for (_, drv) in &ready {
                 let node = &self.s.nodes[drv];
                 let place = self.s.place(node, &BTreeMap::new());
-                if matches!(place, Some(Place::Later(_))) {
+                if matches!(place, Some(Place::Later(..))) {
                     continue;
                 }
                 if self.s.builders(node).count() > 0 {

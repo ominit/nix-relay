@@ -171,3 +171,79 @@ fn steps_whose_memory_does_not_fit_wait_and_are_not_overtaken() {
     let actions = s.built(1, &path("a"), succeeded("a"));
     assert_eq!(jobs(&actions), [(1, path("b")), (1, path("c"))]);
 }
+
+#[test]
+fn steps_queue_for_a_fast_machine_behind_one_that_already_waits_for_it() {
+    let steps = [
+        step("first", 960.0, 8),
+        step("second", 880.0, 8),
+        step("third", 800.0, 8),
+    ];
+    let start = |slow| {
+        let mut s = scheduler_with(learned(&pool(slow), &steps));
+        join(&mut s, ["cache", "slow"]);
+        plan(&mut s, 1, &["first", "second", "third"])
+    };
+    assert_eq!(start(0.1), [(1, path("first"))]);
+    assert_eq!(start(0.4), [(1, path("first")), (2, path("third"))]);
+}
+
+#[test]
+fn a_step_never_built_before_goes_where_the_usual_step_fits() {
+    let steps = [
+        step("a", 800.0, 8),
+        step("b", 640.0, 8),
+        step("c", 480.0, 8),
+    ];
+    let machines = [
+        Machine {
+            name: "small",
+            cores: 2,
+            speed: 1.3,
+        },
+        Machine {
+            name: "large",
+            cores: 8,
+            speed: 1.0,
+        },
+    ];
+    let mut s = scheduler_with(learned(&machines, &steps));
+    s.add_worker(1, info("small", 2));
+    s.add_worker(2, info("large", 8));
+    assert_eq!(plan(&mut s, 1, &["new"]), [(2, path("new"))]);
+}
+
+#[test]
+fn a_step_waits_for_a_fast_machine_that_builds_something_new() {
+    let mut s = scheduler_with(learned(&pool(0.1), &[step("long", 8000.0, 8)]));
+    s.add_worker(1, info("cache", 8));
+    let new = ["new1", "new2", "new3", "new4", "new5"];
+    assert_eq!(plan(&mut s, 1, &new).len(), new.len());
+    s.add_worker(2, info("slow", 8));
+    assert_eq!(plan(&mut s, 2, &["long"]), []);
+}
+
+#[test]
+fn two_heavy_steps_share_a_machine_if_they_leave_cores_idle_on_average() {
+    let start = |width| {
+        let steps = [step("a", 800.0, width), step("b", 720.0, width)];
+        let mut s = scheduler_with(learned(&pool(1.0), &steps));
+        s.add_worker(1, info("cache", 8));
+        plan(&mut s, 1, &["a", "b"])
+    };
+    assert_eq!(start(6), [(1, path("a")), (1, path("b"))]);
+    assert_eq!(start(7), [(1, path("a"))]);
+}
+
+#[test]
+fn a_heavy_step_that_waits_is_not_overtaken_by_smaller_heavy_ones() {
+    let steps = [
+        step("running", 1000.0, 5),
+        step("waiting", 1600.0, 8),
+        step("smaller", 500.0, 5),
+    ];
+    let mut s = scheduler_with(learned(&pool(1.0), &steps));
+    s.add_worker(1, info("cache", 8));
+    assert_eq!(plan(&mut s, 1, &["running"]), [(1, path("running"))]);
+    assert_eq!(plan(&mut s, 2, &["waiting", "smaller"]), []);
+}

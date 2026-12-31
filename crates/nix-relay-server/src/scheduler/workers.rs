@@ -25,17 +25,17 @@ pub struct Running {
     share: Share,
     order: u64,
     started: Duration,
-    expected: Option<Duration>,
+    expected: Duration,
 }
 
 impl Running {
-    fn left(&self, now: Duration) -> Option<Duration> {
+    fn left(&self, now: Duration) -> Duration {
         if self.standing == Standing::Stopping {
-            return Some(Duration::ZERO);
+            return Duration::ZERO;
         }
         let elapsed = now.saturating_sub(self.started);
-        let left = self.expected?.saturating_sub(elapsed);
-        Some(if left.is_zero() { elapsed } else { left })
+        let left = self.expected.saturating_sub(elapsed);
+        if left.is_zero() { elapsed } else { left }
     }
 }
 
@@ -71,7 +71,24 @@ impl Kept {
 pub struct Claims {
     kept_when_starting: Option<Kept>,
     kept_when_stopping: Option<Kept>,
-    promised: Vec<Share>,
+    promised: Vec<Promise>,
+}
+
+struct Promise {
+    share: Share,
+    ends: Duration,
+    order: u64,
+}
+
+impl Claims {
+    fn promise(&mut self, share: Share, ends: Duration) {
+        let order = u64::MAX - self.promised.len() as u64;
+        self.promised.push(Promise { share, ends, order });
+    }
+
+    fn promised(&self) -> impl Iterator<Item = &Share> {
+        self.promised.iter().map(|promise| &promise.share)
+    }
 }
 
 impl Worker {
@@ -109,9 +126,10 @@ impl Worker {
     }
 
     pub fn wanted(&self, node: &Node) -> u64 {
-        node.estimate
-            .millicores
-            .unwrap_or_else(|| self.share(node).millicores)
+        node.estimate.millicores.unwrap_or_else(|| {
+            let share = self.share(node).millicores;
+            share.max(node.estimate.usual_millicores)
+        })
     }
 
     fn outside_millicores(&self) -> u64 {
@@ -151,7 +169,7 @@ impl Worker {
         &self,
         node: &Node,
         kept: Option<Kept>,
-        promised: &[Share],
+        promised: &[&Share],
         stays: impl Fn(&Running) -> bool,
     ) -> bool {
         if self.running.get(&node.spec.drv).is_some_and(&stays) {
@@ -160,7 +178,7 @@ impl Worker {
         let staying = self.running.values().filter(|running| stays(running));
         let beside: Vec<&Share> = staying
             .map(|running| &running.share)
-            .chain(promised)
+            .chain(promised.iter().copied())
             .collect();
         let step = self.share(node);
         beside.len() < self.jobs()
@@ -196,8 +214,10 @@ impl Worker {
             let lights = outside + lights.map(|share| share.millicores).sum::<u64>();
             load + step.millicores <= full
                 && kept.is_none_or(|kept| lights + step.millicores + kept.millicores <= half)
-        } else {
+        } else if kept.is_some() {
             load <= half
+        } else {
+            load + step.millicores <= full
         }
     }
 
@@ -213,20 +233,25 @@ impl Worker {
         now: Duration,
     ) -> Option<(Duration, u64)> {
         let kept = claims.and_then(|claims| claims.kept_when_stopping);
-        let promised = claims.map_or(&[][..], |claims| &claims.promised);
-        let mut ending: Vec<(Duration, u64)> = self
-            .running
-            .values()
-            .filter_map(|running| Some((running.left(now)?, running.order)))
-            .collect();
+        let promises = claims.map_or(&[][..], |claims| &claims.promised);
+        let running = self.running.values();
+        let running = running.map(|running| (running.left(now), running.order));
+        let promised = promises.iter().map(|promise| (promise.ends, promise.order));
+        let mut ending: Vec<(Duration, u64)> = running.chain(promised).collect();
         ending.sort_unstable();
-        ending.iter().find_map(|&last| {
-            let stays = |running: &Running| {
-                let mut ended = ending.iter().take_while(|&&end| end <= last);
-                ended.all(|&(_, order)| order != running.order)
+        ending.iter().find_map(|last| {
+            let stays = |order: u64| {
+                let mut ended = ending.iter().take_while(|&end| end <= last);
+                ended.all(|&(_, other)| other != order)
             };
-            self.has_room(node, kept, promised, stays).then(|| {
-                let staying = self.running.values().filter(|running| stays(running));
+            let promised: Vec<&Share> = promises
+                .iter()
+                .filter(|promise| stays(promise.order))
+                .map(|promise| &promise.share)
+                .collect();
+            let runs_on = |running: &Running| stays(running.order);
+            self.has_room(node, kept, &promised, runs_on).then(|| {
+                let staying = self.running.values().filter(|running| runs_on(running));
                 let shares = staying.map(|running| &running.share).chain(promised);
                 let load = shares.map(|share| share.millicores).sum::<u64>();
                 (last.0, self.outside_millicores() + load)
@@ -236,9 +261,9 @@ impl Worker {
 
     fn stops_to_fit(&self, node: &Node, claims: Option<&Claims>) -> Option<Vec<&Running>> {
         let kept = claims.and_then(|claims| claims.kept_when_stopping);
-        let promised = claims.map_or(&[][..], |claims| &claims.promised);
+        let promised: Vec<&Share> = claims.into_iter().flat_map(Claims::promised).collect();
         let fits_without = |stopped: &[&Running]| {
-            self.has_room(node, kept, promised, |running| {
+            self.has_room(node, kept, &promised, |running| {
                 running.standing != Standing::Stopping
                     && stopped.iter().all(|other| other.order != running.order)
             })
@@ -329,7 +354,7 @@ impl Scheduler {
             if place.is_none() {
                 claims.kept_when_stopping = Some(Kept::most(claims.kept_when_stopping, kept));
             } else if place == Some(id) {
-                claims.promised.push(share);
+                claims.promise(share, worker.time_beside(node, &self.history, 0));
             }
         }
     }
@@ -338,13 +363,14 @@ impl Scheduler {
         &self,
         node: &Node,
         worker: WorkerId,
+        ends: Duration,
         claims: &mut BTreeMap<WorkerId, Claims>,
     ) {
         if let Some(w) = self.workers.get(&worker) {
             let share = w.share(node);
             let claims = claims.entry(worker).or_default();
             claims.kept_when_starting = Some(Kept::most(claims.kept_when_starting, w.kept(&share)));
-            claims.promised.push(share);
+            claims.promise(share, ends);
         }
     }
 
@@ -374,7 +400,7 @@ impl Scheduler {
                 share,
                 order: self.started,
                 started: self.now,
-                expected: node.estimate.is_known().then_some(expected),
+                expected,
             };
             w.running.insert(job.drv.clone(), running);
         }
