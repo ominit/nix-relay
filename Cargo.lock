@@ -1166,6 +1166,7 @@ dependencies = [
  "axum",
  "baseline-perf",
  "futures-util",
+ "nix-relay-eval",
  "nix-relay-protocol",
  "nix-relay-server",
  "nix-relay-worker",

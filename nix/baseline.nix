@@ -1,4 +1,4 @@
-{
+{inputs, ...}: {
   baseline = {
     formatters = {
       json.enable = true;
@@ -29,7 +29,10 @@
   }: {
     baseline.rust.tests = {
       nix-relay-eval.env.NIX_LANG_TESTS = "${pkgs.nixVersions.git.src}/tests/functional/lang";
-      nix-relay-perf.perf = true;
+      nix-relay-perf = {
+        env.NIXPKGS = inputs.nixpkgs.outPath;
+        perf = true;
+      };
     };
 
     packages = {

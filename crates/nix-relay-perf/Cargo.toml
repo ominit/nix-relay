@@ -13,6 +13,7 @@ workspace = true
 axum = { workspace = true }
 baseline-perf = { workspace = true }
 futures-util = { workspace = true }
+nix-relay-eval = { workspace = true }
 nix-relay-protocol = { workspace = true }
 nix-relay-server = { workspace = true }
 nix-relay-worker = { workspace = true }
