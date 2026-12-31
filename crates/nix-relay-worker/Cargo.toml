@@ -19,6 +19,7 @@ nix-relay-eval = { workspace = true }
 nix-relay-protocol = { workspace = true }
 nix-relay-store = { workspace = true }
 reqwest = { workspace = true }
+rustix = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }

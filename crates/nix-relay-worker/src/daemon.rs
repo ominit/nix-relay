@@ -27,6 +27,7 @@ const PROTOCOL: u64 = (1 << 8) | 38;
 const REALISATION_WITH_PATH: &str = "realisation-with-path-not-hash";
 
 const ADD_TO_STORE: u64 = 7;
+const SET_OPTIONS: u64 = 19;
 const QUERY_PATH_INFO: u64 = 26;
 const QUERY_VALID_PATHS: u64 = 31;
 const ADD_MULTIPLE_TO_STORE: u64 = 44;
@@ -186,7 +187,9 @@ impl Daemon<BufReader<OwnedReadHalf>, OwnedWriteHalf> {
             .await
             .wrap_err("connecting to the Nix daemon")?
             .into_split();
-        Self::greet(None, BufReader::new(stdout), stdin).await
+        let mut daemon = Self::greet(None, BufReader::new(stdout), stdin).await?;
+        daemon.leave_garbage().await?;
+        Ok(daemon)
     }
 
     async fn reuse() -> Result<Self> {
@@ -281,6 +284,17 @@ impl<R: AsyncRead + Unpin + Send, W: AsyncWrite + Unpin + Send> Daemon<R, W> {
         self.string().await?;
         self.number().await?;
         self.finish_logs().await
+    }
+
+    async fn leave_garbage(&mut self) -> Result<()> {
+        let mut request = Request::new(SET_OPTIONS);
+        for _ in 0..12 {
+            request.number(0);
+        }
+        request.number(1);
+        request.string(b"min-free");
+        request.string(b"0");
+        self.send(request).await
     }
 
     async fn forget_collected(&mut self, drv: &str, output: &str) {

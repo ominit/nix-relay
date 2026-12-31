@@ -2,6 +2,7 @@ mod daemon;
 mod evaluate;
 pub mod evaluator;
 mod flake;
+pub mod garbage;
 mod jobs;
 mod load;
 pub mod machine;

@@ -1,4 +1,4 @@
-use std::process::Stdio;
+use std::{process::Stdio, sync::LazyLock};
 
 use color_eyre::eyre::{Result, WrapErr, bail};
 use nix_relay_protocol::{WorkerMessage, encode_frame};
@@ -43,7 +43,18 @@ impl Outbox {
     }
 }
 
+static CONFIG: LazyLock<String> = LazyLock::new(|| {
+    let inherited = std::env::var("NIX_CONFIG").unwrap_or_default();
+    format!("{inherited}\nmin-free = 0")
+});
+
 pub fn command(program: &str) -> Command {
+    let mut command = spawnable(program);
+    command.env("NIX_CONFIG", CONFIG.as_str());
+    command
+}
+
+fn spawnable(program: &str) -> Command {
     let mut command = Command::new(program);
     command.kill_on_drop(true).stdin(Stdio::null());
     command
@@ -122,7 +133,7 @@ pub async fn output(mut command: Command) -> Result<String> {
 }
 
 pub async fn config(name: &str) -> Result<String> {
-    let mut command = self::command("nix");
+    let mut command = spawnable("nix");
     command.args(["config", "show", name]);
     Ok(output(command).await?.trim().to_owned())
 }

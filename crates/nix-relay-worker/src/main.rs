@@ -7,6 +7,7 @@ use tracing_subscriber::EnvFilter;
 
 use nix_relay_worker::{
     evaluator::child,
+    garbage,
     machine::memory,
     nix,
     session::{self, Settings},
@@ -67,6 +68,7 @@ async fn work() -> Result<()> {
         },
     };
 
+    tokio::spawn(garbage::collect());
     let mut backoff = Duration::from_secs(1);
     loop {
         let started = tokio::time::Instant::now();
