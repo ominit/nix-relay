@@ -270,7 +270,10 @@
             assert seconds(sampled["cpu_wait"]) > 1
             assert seconds(sampled["io_wait"]) > 0
             assert sampled["memory_wait"] is not None
-            assert seconds(sampled["slowed"]) < 1
+            usage = step["usage"]
+            own = 100 * (seconds(usage["cpu_user"]) + seconds(usage["cpu_system"])) / seconds(usage["build"])
+            others = sampled["others_percent"] / (sampled["others_percent"] + own)
+            assert seconds(sampled["slowed"]) < seconds(sampled["cpu_wait"]) * (others + 0.2)
 
         with subtest("what earlier builds used is still known after the relay restarts"):
             usage = measured_steps()[-1]["usage"]
