@@ -50,7 +50,7 @@ impl Row {
             Fault::Estimates => (self.learned, self.knowing),
             Fault::Algorithm => (self.knowing, self.best?),
         };
-        (possible > 0.0).then(|| took / possible - 1.0)
+        (possible > 0.0).then_some(took / possible - 1.0)
     }
 }
 

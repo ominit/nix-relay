@@ -152,7 +152,7 @@ fn mean<'a>(runs: impl IntoIterator<Item = &'a Run>, speed: impl Fn(&Run) -> f64
         build += run.undisturbed().as_secs_f64() * speed(run);
         count += 1.0;
     }
-    (count > 0.0).then(|| Took {
+    (count > 0.0).then_some(Took {
         transfer: transfer / count,
         build: build / count,
     })

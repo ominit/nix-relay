@@ -32,7 +32,7 @@ impl Verdict {
             Fault::Estimates => (&self.learned, &self.knowing),
             Fault::Algorithm => (&self.knowing, self.best.as_ref()?),
         };
-        (possible.cost > 0.0).then(|| took.cost / possible.cost - 1.0)
+        (possible.cost > 0.0).then_some(took.cost / possible.cost - 1.0)
     }
 }
 
