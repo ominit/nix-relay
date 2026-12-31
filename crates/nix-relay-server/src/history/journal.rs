@@ -2,7 +2,7 @@ use std::{io::ErrorKind, path::Path};
 
 use serde::{Deserialize, Serialize};
 
-use super::{Run, Runs, keep};
+use super::Run;
 use crate::lines::{Lines, rotated};
 
 const FILE: &str = "history.jsonl";
@@ -23,11 +23,11 @@ impl Journal {
     }
 }
 
-pub fn open(dir: &Path, runs: &mut Runs) -> Option<Journal> {
+pub fn open(dir: &Path, mut keep: impl FnMut(String, Run)) -> Option<Journal> {
     let path = dir.join(FILE);
     for path in [&rotated(&path), &path] {
         match std::fs::read(path) {
-            Ok(saved) => load(&saved, runs),
+            Ok(saved) => load(&saved, &mut keep),
             Err(error) if error.kind() == ErrorKind::NotFound => {}
             Err(error) => {
                 tracing::warn!(%error, path = %path.display(), "could not read the build history");
@@ -43,13 +43,13 @@ pub fn open(dir: &Path, runs: &mut Runs) -> Option<Journal> {
     }
 }
 
-fn load(saved: &[u8], runs: &mut Runs) {
+fn load(saved: &[u8], keep: &mut impl FnMut(String, Run)) {
     for (number, line) in saved.split(|&byte| byte == b'\n').enumerate() {
         if line.is_empty() {
             continue;
         }
         match serde_json::from_slice::<Line<String, Run>>(line) {
-            Ok(Line { name, run }) => keep(runs, name, run),
+            Ok(Line { name, run }) => keep(name, run),
             Err(error) => {
                 tracing::warn!(%error, line = number + 1, "skipping an unreadable line of the build history");
             }

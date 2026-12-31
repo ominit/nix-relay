@@ -246,6 +246,7 @@ async fn planned(
     }
     Ok(PlannedDerivation {
         drv: drv.to_owned(),
+        recipe: derivation.recipe(),
         system: derivation.system.clone(),
         features,
         outputs: derivation.static_outputs(),

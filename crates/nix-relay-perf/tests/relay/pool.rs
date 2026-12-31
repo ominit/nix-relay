@@ -332,6 +332,7 @@ fn step(name: &str, inputs: BTreeMap<DrvPath, InputOutputs>) -> PlannedDerivatio
     let path = format!("/nix/store/{:0>32}-{name}", name.replace('-', "0"));
     PlannedDerivation {
         drv: format!("{path}.drv"),
+        recipe: name.to_owned(),
         system: "x86_64-linux".to_owned(),
         features: Vec::new(),
         outputs: BTreeMap::from([("out".to_owned(), path)]),

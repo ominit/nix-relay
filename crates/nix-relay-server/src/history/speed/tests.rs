@@ -2,6 +2,7 @@ use super::*;
 
 fn add(runs: &mut Runs, name: &str, machine: &str, cpu: f64) {
     runs.entry(name.to_owned()).or_default().push_back(Run {
+        recipe: name.to_owned(),
         machine: machine.to_owned(),
         transfer: Duration::ZERO,
         build: Duration::from_secs(1),

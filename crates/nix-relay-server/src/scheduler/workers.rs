@@ -21,6 +21,7 @@ pub struct Worker {
 
 pub struct Running {
     drv: DrvPath,
+    pub recipe: String,
     pub standing: Standing,
     share: Share,
     order: u64,
@@ -382,6 +383,7 @@ impl Scheduler {
             let expected = w.time_beside(node, &self.history, w.load());
             let sent = Sent {
                 drv: job.drv.clone(),
+                recipe: node.spec.recipe.clone(),
                 builds: node.builds.iter().copied().collect(),
                 priority: node.priority,
                 time: node.estimate.time,
@@ -396,6 +398,7 @@ impl Scheduler {
             self.started += 1;
             let running = Running {
                 drv: job.drv.clone(),
+                recipe: node.spec.recipe.clone(),
                 standing: Standing::Wanted,
                 share,
                 order: self.started,

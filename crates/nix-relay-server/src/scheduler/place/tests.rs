@@ -31,7 +31,7 @@ fn learned(machines: &[Machine], steps: &[Step]) -> History {
                 cpu_user: Some(Duration::from_secs_f64(step.work / machine.speed)),
                 ..usage(0, 0)
             };
-            history.record(&path(step.name), machine.name, &usage);
+            history.record(&path(step.name), step.name, machine.name, &usage);
         }
     }
     history
@@ -156,7 +156,7 @@ fn hungry(memory: u64) -> Usage {
 fn steps_whose_memory_does_not_fit_wait_and_are_not_overtaken() {
     let mut history = History::default();
     for (name, memory) in [("a", 60), ("b", 50), ("c", 30), ("d", 0)] {
-        history.record(&path(name), "past", &hungry(memory));
+        history.record(&path(name), name, "past", &hungry(memory));
     }
     let mut s = scheduler_with(history);
     let machine = WorkerInfo {

@@ -9,7 +9,7 @@ use sha2::Sha256;
 
 pub mod transfer;
 
-pub const VERSION: u32 = 5;
+pub const VERSION: u32 = 6;
 pub const MAX_MESSAGE: usize = 1024 * 1024 * 1024;
 
 const MACHINE_KEY: &[u8] = b"nix-relay machine";
@@ -365,6 +365,7 @@ impl InputOutputs {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlannedDerivation {
     pub drv: DrvPath,
+    pub recipe: String,
     pub system: String,
     pub features: Vec<String>,
     pub outputs: BTreeMap<String, StorePath>,

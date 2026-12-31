@@ -9,11 +9,11 @@ use crate::history::{History, tests::usage};
 const DRV: &str = "/nix/store/647c6ibvpl6wi04whphg1whl2z0nvwy4-a-1.0.drv";
 
 fn record(history: &mut History, time: u64) {
-    history.record(DRV, "m", &usage(time, Some(time * 2)));
+    history.record(DRV, "a", "m", &usage(time, Some(time * 2)));
 }
 
 fn estimate(history: &History) -> (u64, Option<u64>) {
-    let estimate = history.estimate(DRV);
+    let estimate = history.estimate(DRV, "a");
     (estimate.time.as_secs(), estimate.millicores)
 }
 

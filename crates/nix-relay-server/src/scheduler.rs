@@ -480,13 +480,14 @@ impl Scheduler {
             .workers
             .get_mut(&worker)
             .and_then(|w| w.running.remove(drv));
-        if ran.is_some()
+        if let Some(running) = &ran
             && let Some(w) = self.workers.get(&worker)
             && let BuildResult::Succeeded {
                 usage: Some(usage), ..
             } = &result
         {
-            self.history.record(drv, &w.info.machine, usage);
+            self.history
+                .record(drv, &running.recipe, &w.info.machine, usage);
             tracing::info!(
                 name = store_path_name(drv),
                 worker = %w.info.name,
@@ -594,7 +595,7 @@ impl Scheduler {
                     .collect();
                 joining.push((drv, available));
             } else {
-                let estimate = self.history.estimate(&drv);
+                let estimate = self.history.estimate(&drv, &spec.recipe);
                 self.nodes
                     .insert(drv.clone(), Node::new(spec, build, priority, estimate));
                 added.push(drv);

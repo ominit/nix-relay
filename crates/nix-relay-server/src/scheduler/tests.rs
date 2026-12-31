@@ -44,7 +44,7 @@ pub(super) fn usage(time: u64, cpu: u64) -> Usage {
 pub(super) fn history(runs: &[(&str, u64, u64)]) -> History {
     let mut history = History::default();
     for &(name, time, cpu) in runs {
-        history.record(&path(name), "past", &usage(time, cpu));
+        history.record(&path(name), name, "past", &usage(time, cpu));
     }
     history
 }
@@ -74,6 +74,7 @@ fn wanted() -> InputOutputs {
 pub(super) fn drv(name: &str, inputs: &[&str]) -> PlannedDerivation {
     PlannedDerivation {
         drv: path(name),
+        recipe: name.to_owned(),
         system: "x86_64-linux".to_owned(),
         features: Vec::new(),
         outputs: out(name),

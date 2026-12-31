@@ -8,6 +8,7 @@ pub use nix_relay_protocol::InputOutputs;
 
 mod aterm;
 mod masked;
+mod recipe;
 mod resolve;
 
 pub use masked::{Masked, placeholder};

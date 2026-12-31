@@ -22,6 +22,7 @@ type Runs = BTreeMap<String, VecDeque<Run>>;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Run {
+    recipe: String,
     machine: String,
     transfer: Duration,
     build: Duration,
@@ -34,6 +35,7 @@ struct Run {
 #[derive(Default)]
 pub struct History {
     runs: Runs,
+    recipes: Runs,
     speeds: BTreeMap<String, f64>,
     average: Option<Duration>,
     usual_millicores: u64,
@@ -75,15 +77,16 @@ impl History {
     pub fn open(dir: Option<&Path>) -> Self {
         let mut history = Self::default();
         if let Some(dir) = dir {
-            history.journal = journal::open(dir, &mut history.runs);
+            history.journal = journal::open(dir, |name, run| history.keep(name, run));
         }
         history.learn();
         history
     }
 
-    pub fn record(&mut self, drv: &str, machine: &str, usage: &Usage) {
+    pub fn record(&mut self, drv: &str, recipe: &str, machine: &str, usage: &Usage) {
         let name = key(drv);
         let run = Run {
+            recipe: recipe.to_owned(),
             machine: machine.to_owned(),
             transfer: usage.fetch.saturating_add(usage.push),
             build: usage.build,
@@ -95,15 +98,20 @@ impl History {
         if let Some(journal) = &self.journal {
             journal.append(&name, &run);
         }
-        keep(&mut self.runs, name, run);
+        self.keep(name, run);
         self.new += 1;
         if self.new >= self.learned / 20 {
             self.learn();
         }
     }
 
+    fn keep(&mut self, name: String, run: Run) {
+        keep(&mut self.recipes, run.recipe.clone(), run.clone());
+        keep(&mut self.runs, name, run);
+    }
+
     fn learn(&mut self) {
-        self.speeds = speeds(&self.runs);
+        self.speeds = speeds(&self.recipes);
         self.average = self
             .mean(self.runs.values().flatten())
             .and_then(|took| took.total());
@@ -116,8 +124,9 @@ impl History {
         self.speeds.get(machine).copied().unwrap_or(AVERAGE_SPEED)
     }
 
-    pub fn estimate(&self, drv: &str) -> Estimate {
-        let runs = self.runs.get(&key(drv));
+    pub fn estimate(&self, drv: &str, recipe: &str) -> Estimate {
+        let runs = self.recipes.get(recipe);
+        let runs = runs.or_else(|| self.runs.get(&key(drv)));
         let runs = || runs.into_iter().flatten();
         let average = self.mean(runs());
         let machines: BTreeSet<&String> = runs().map(|run| &run.machine).collect();

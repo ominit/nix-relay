@@ -56,7 +56,7 @@ impl Real {
                     (fetched / machine.bandwidth, step.output / machine.bandwidth)
                 };
                 let usage = undisturbed(machine, step, fetch, push);
-                history.record(&drv(name), &machine.name, &usage);
+                history.record(&drv(name), name, &machine.name, &usage);
             }
         }
         Self::new(scenario, names, history)
@@ -125,6 +125,7 @@ impl Real {
             let inputs = inputs.filter(|&&input| !engine.has_built(input));
             PlannedDerivation {
                 drv: self.drv(step.id),
+                recipe: self.names.get(step.id).cloned().unwrap_or_default(),
                 system: SYSTEM.to_owned(),
                 features: Vec::new(),
                 outputs: self.outputs(step.id),

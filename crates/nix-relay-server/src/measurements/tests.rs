@@ -25,6 +25,7 @@ fn join(measurements: &mut Measurements) {
 fn sent() -> Note {
     let step = Sent {
         drv: DRV.to_owned(),
+        recipe: "a".to_owned(),
         builds: vec![7],
         priority: Priority::Background,
         time: Duration::from_secs(5),
@@ -111,6 +112,7 @@ fn finished_steps_are_saved_with_their_times_and_usage() {
         "type": "step",
         "relay_started": 5,
         "drv": DRV,
+            "recipe": "a",
         "key": "a",
         "builds": [7],
         "priority": "background",

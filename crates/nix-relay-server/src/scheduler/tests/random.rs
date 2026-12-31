@@ -59,11 +59,11 @@ impl World {
             }
             steps.insert(path(&name), step);
         }
-        for drv in steps.keys() {
+        for (drv, step) in &steps {
             if random.below(5) > 0 {
                 let time = 1 + random.below(100) as u64;
                 let cores = [0, 1, 1, 2, 5, 9][random.below(6)];
-                known.record(drv, "past", &usage(time, time * cores));
+                known.record(drv, &step.recipe, "past", &usage(time, time * cores));
             }
         }
         Self {

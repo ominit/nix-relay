@@ -150,8 +150,8 @@ fn a_heavy_build_starts_where_a_slot_frees_first() {
 fn a_busy_fast_machine_loses_to_an_idle_slower_one() {
     let mut history = history(&[("wide", 100, 800), ("half", 100, 400)]);
     for name in ["x", "y", "z"] {
-        history.record(&path(name), "fast", &usage(10, 10));
-        history.record(&path(name), "cache", &usage(13, 13));
+        history.record(&path(name), name, "fast", &usage(10, 10));
+        history.record(&path(name), name, "cache", &usage(13, 13));
     }
     let mut s = scheduler_with(history);
     s.add_worker(1, sized("cache", 8, 8));
@@ -184,8 +184,8 @@ fn builds_with_unknown_cpu_use_fill_every_slot() {
 fn builds_go_where_they_finish_first() {
     let mut history = history(&[("wide", 100, 1600), ("narrow", 10, 10)]);
     for name in ["x", "y", "z"] {
-        history.record(&path(name), "small", &usage(10, 10));
-        history.record(&path(name), "cache", &usage(20, 20));
+        history.record(&path(name), name, "small", &usage(10, 10));
+        history.record(&path(name), name, "cache", &usage(20, 20));
     }
     let mut s = scheduler_with(history);
     s.add_worker(1, sized("cache", 16, 16));

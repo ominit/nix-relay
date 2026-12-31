@@ -29,6 +29,7 @@ pub enum Note {
 #[derive(Serialize)]
 pub struct Sent {
     pub drv: DrvPath,
+    pub recipe: String,
     pub builds: Vec<BuildId>,
     pub priority: Priority,
     pub time: Duration,
