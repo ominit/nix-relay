@@ -1,11 +1,13 @@
 use std::path::Path;
 
 use color_eyre::eyre::{Result, WrapErr};
+use nix_relay_protocol::transfer::decompress;
 use tempfile::NamedTempFile;
 use tokio::{
     fs::File,
     io::{AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader},
     sync::{mpsc, watch},
+    task::spawn_blocking,
 };
 
 const READ_SIZE: usize = 256 * 1024;
@@ -22,6 +24,7 @@ pub async fn forward(
 
     let fill = async move {
         while let Some(chunk) = chunks.recv().await {
+            let chunk = spawn_blocking(move || decompress(&chunk)).await??;
             writer.write_all(&chunk).await?;
             writer.flush().await?;
             written.send_modify(|written| *written += chunk.len() as u64);

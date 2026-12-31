@@ -1,5 +1,7 @@
 use std::time::Duration;
 
+use nix_relay_protocol::transfer::compress;
+
 use super::*;
 
 #[tokio::test]
@@ -14,7 +16,7 @@ async fn a_reader_that_stalls_does_not_hold_up_the_sender() {
     };
     let sending = async move {
         for index in 0..=255 {
-            tx.send(vec![index; 5000]).await.unwrap();
+            tx.send(compress(&[index; 5000]).unwrap()).await.unwrap();
         }
         drop(tx);
         let mut received = Vec::new();
@@ -37,7 +39,7 @@ async fn a_reader_that_goes_away_ends_the_transfer() {
     let (tx, rx) = mpsc::channel(1);
     let (mut sink, reader) = tokio::io::duplex(1024);
     drop(reader);
-    tx.send(vec![0; 5000]).await.unwrap();
+    tx.send(compress(&[0; 5000]).unwrap()).await.unwrap();
     let forwarding = forward(rx, dir.path(), &mut sink);
     let result = tokio::time::timeout(Duration::from_secs(30), forwarding).await;
     assert!(result.unwrap().is_err());

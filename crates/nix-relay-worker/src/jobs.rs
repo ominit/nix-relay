@@ -10,11 +10,9 @@ use std::{
 use color_eyre::eyre::{Result, WrapErr, bail};
 use nix_relay_protocol::{
     BuildId, DrvPath, NeedId, PushId, Realised, StorePath, UploadId, WorkerMessage,
+    transfer::Compressed,
 };
-use tokio::{
-    io::AsyncReadExt,
-    sync::{mpsc, oneshot},
-};
+use tokio::sync::{mpsc, oneshot};
 
 use crate::{
     daemon,
@@ -25,8 +23,6 @@ use crate::{
     roots::Roots,
     spool,
 };
-
-const CHUNK: usize = 256 * 1024;
 
 pub enum PushReply {
     Missing(Vec<StorePath>),
@@ -269,14 +265,10 @@ async fn export(out: &Outbox, push: PushId, paths: &[String]) -> Result<()> {
         .stdout(Stdio::piped())
         .spawn()
         .wrap_err("starting nix-store --export")?;
-    if let Some(mut stdout) = child.stdout.take() {
-        let mut buf = vec![0; CHUNK];
-        loop {
-            let read = stdout.read(&mut buf).await?;
-            match buf.get(..read) {
-                Some(chunk) if !chunk.is_empty() => out.frame(push, chunk).await?,
-                Some(_) | None => break,
-            }
+    if let Some(stdout) = child.stdout.take() {
+        let mut data = Compressed::new(stdout);
+        while let Some(chunk) = data.next().await? {
+            out.frame(push, &chunk).await?;
         }
     }
     let status = child.wait().await?;

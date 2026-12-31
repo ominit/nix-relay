@@ -6,6 +6,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use baseline_perf::section_async;
+use nix_relay_protocol::transfer::compress;
 use nix_relay_worker::{
     plan::{Caches, Known, NoLocator, Planner, cache_urls},
     spool,
@@ -92,7 +93,7 @@ async fn plan_a_content_addressed_workspace_that_is_cached() {
 async fn import_512_mib() {
     const CHUNK: usize = 256 * 1024;
     let dir = tempfile::tempdir().unwrap();
-    let chunk = vec![7; CHUNK];
+    let chunk = compress(&vec![7; CHUNK]).unwrap();
     let (chunks, received) = mpsc::channel(16);
     let mut sink = tokio::io::sink();
     section_async(async {

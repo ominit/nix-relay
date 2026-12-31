@@ -11,6 +11,7 @@
       deny.settings = {
         licenses.allow = [
           "Apache-2.0"
+          "BSD-2-Clause"
           "BSD-3-Clause"
           "CDLA-Permissive-2.0"
           "ISC"

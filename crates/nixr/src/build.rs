@@ -7,15 +7,13 @@ use color_eyre::eyre::{Result, WrapErr, bail};
 use futures_util::{Sink, SinkExt, Stream, StreamExt};
 use nix_relay_protocol::{
     BuildRequest, ClientEvent, ClientMessage, MAX_MESSAGE, Outcome, Priority, VERSION, machine_id,
-    store_path_name,
+    store_path_name, transfer::Compressed,
 };
-use tokio::{io::AsyncReadExt, process::Command};
+use tokio::process::Command;
 use tokio_tungstenite::{
     connect_async_with_config,
     tungstenite::{self, Message, protocol::WebSocketConfig},
 };
-
-const CHUNK: usize = 256 * 1024;
 
 pub async fn remote(relay: &str, priority: Priority, request: BuildRequest) -> Result<Outcome> {
     let mut url = relay.trim_end_matches('/').to_owned();
@@ -165,17 +163,10 @@ where
         .kill_on_drop(true)
         .spawn()
         .wrap_err("starting nix-store --export")?;
-    if let Some(mut stdout) = child.stdout.take() {
-        let mut buf = vec![0; CHUNK];
-        loop {
-            let read = stdout.read(&mut buf).await?;
-            let Some(chunk) = buf.get(..read) else {
-                break;
-            };
-            if chunk.is_empty() {
-                break;
-            }
-            sink.send(Message::Binary(chunk.to_vec().into())).await?;
+    if let Some(stdout) = child.stdout.take() {
+        let mut data = Compressed::new(stdout);
+        while let Some(chunk) = data.next().await? {
+            sink.send(Message::Binary(chunk.into())).await?;
         }
     }
     let status = child.wait().await?;
