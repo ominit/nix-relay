@@ -6,6 +6,7 @@ use std::{
 };
 
 use color_eyre::eyre::{Result, WrapErr};
+use futures_util::future::{join_all, try_join_all};
 use nix_relay_protocol::{BuildResult, Job, Realised, Sampled, StorePath, Usage, WorkerMessage};
 use nix_relay_store::drv::{Derivation, Resolved};
 use serde::Deserialize;
@@ -56,18 +57,13 @@ impl Built {
     }
 
     async fn output_size(&self) -> Option<u64> {
-        let mut command = nix::command("nix-store");
-        command
-            .args(["--query", "--size"])
-            .args(self.outputs.values());
-        let sizes = nix::output(command).await.ok()?;
-        let mut lines = sizes.lines();
-        let mut total = 0_u64;
-        for _ in self.outputs.values() {
-            total = total.checked_add(lines.next()?.parse().ok()?)?;
-        }
-        lines.next().is_none().then_some(total)
+        daemon::nar_size(self.outputs.values()).await.ok()
     }
+}
+
+enum Wanted<'a> {
+    Floating(&'a [String]),
+    Paths(Vec<&'a StorePath>),
 }
 
 struct Made {
@@ -157,7 +153,7 @@ impl Context {
         };
         let build_started = Instant::now();
         let fetch = build_started.duration_since(started);
-        let built = self.run_build(&job.drv, target.as_ref()).await?;
+        let built = self.run_build(job, target.as_ref()).await?;
         Ok(Made {
             built,
             target,
@@ -238,24 +234,69 @@ impl Context {
         Ok(Some(Target { resolved, floating }))
     }
 
-    async fn run_build(&self, drv: &str, resolved: Option<&Target>) -> Result<Built> {
-        let target = resolved.map_or(drv, |target| &target.resolved.path);
+    async fn run_build(&self, job: &Job, resolved: Option<&Target>) -> Result<Built> {
+        let target = resolved.map_or(&job.drv, |target| &target.resolved.path);
         let mut options = vec!["--print-build-logs"];
-        if let Some(Target { resolved, floating }) = resolved {
-            if self.fallback {
-                options.push("--fallback");
+        if resolved.is_some() && self.fallback {
+            options.push("--fallback");
+        }
+        let Some(wanted) = self.wanted(job, resolved).await else {
+            return self.run_nix(&job.drv, target, &options).await;
+        };
+        options.extend(["--option", "substitute", "false"]);
+        tokio::select! {
+            built = self.run_nix(&job.drv, target, &options) => return built,
+            () = self.in_a_cache(target, &wanted) => {}
+        }
+        match nix::output(self.nix_build(target, "0")).await {
+            Ok(stdout) => return Built::parse(stdout.as_bytes()),
+            Err(error) if !self.fallback => {
+                return Err(error.wrap_err(format!("fetching the outputs of {target}")));
             }
-            if !resolved.impure && !floating.is_empty() {
-                if let Some(built) = self.substitute_floating(target, floating).await? {
-                    return Ok(built);
-                }
-                options.extend(["--option", "substitute", "false"]);
+            Err(error) => {
+                tracing::warn!(drv = %target, "building it, because fetching its outputs failed: {error:#}");
             }
         }
+        if let Wanted::Floating(outputs) = wanted {
+            daemon::forget_collected(target, outputs).await?;
+        }
+        self.run_nix(&job.drv, target, &options).await
+    }
+
+    async fn wanted<'a>(&self, job: &'a Job, resolved: Option<&'a Target>) -> Option<Wanted<'a>> {
+        if let Some(Target { resolved, floating }) = resolved {
+            return (!resolved.impure && !floating.is_empty())
+                .then_some(Wanted::Floating(floating));
+        }
+        match inputs_are_here(&job.drv).await {
+            Ok(true) => Some(Wanted::Paths(job.outputs.values().collect())),
+            Ok(false) => None,
+            Err(error) => {
+                tracing::warn!(drv = %job.drv, "checking its inputs failed: {error:#}");
+                None
+            }
+        }
+    }
+
+    async fn in_a_cache(&self, drv: &str, wanted: &Wanted<'_>) {
+        let caches = &self.planner.caches;
+        let found = match wanted {
+            Wanted::Floating(outputs) => caches.has_outputs(drv, outputs).await,
+            Wanted::Paths(paths) => {
+                let lookups = paths.iter().map(|path| caches.available(path));
+                join_all(lookups).await.into_iter().all(|found| found)
+            }
+        };
+        if !found {
+            std::future::pending::<()>().await;
+        }
+    }
+
+    async fn run_nix(&self, drv: &str, target: &str, options: &[&str]) -> Result<Built> {
         let mut tries = 1;
         loop {
             let mut command = self.nix_build(target, "1");
-            command.args(&options);
+            command.args(options);
             let killed = AtomicBool::new(false);
             let sampler = Sampler::start(target, self.ledger.clone());
             let ran = nix::run(command, &self.out, |line| {
@@ -278,23 +319,6 @@ impl Context {
                 sampled,
                 ..Built::parse(&ran?)?
             });
-        }
-    }
-
-    async fn substitute_floating(&self, drv: &str, outputs: &[String]) -> Result<Option<Built>> {
-        if !self.planner.caches.has_outputs(drv, outputs).await {
-            return Ok(None);
-        }
-        match nix::output(self.nix_build(drv, "0")).await {
-            Ok(stdout) => Built::parse(stdout.as_bytes()).map(Some),
-            Err(error) if !self.fallback => {
-                Err(error.wrap_err(format!("fetching the outputs of {drv}")))
-            }
-            Err(error) => {
-                tracing::warn!(%drv, "building it, because fetching its outputs failed: {error:#}");
-                daemon::forget_collected(drv, outputs).await?;
-                Ok(None)
-            }
         }
     }
 
@@ -324,6 +348,28 @@ impl Context {
             std::slice::from_ref(&self.cache_url)
         }
     }
+}
+
+async fn inputs_are_here(drv: &str) -> Result<bool> {
+    let derivation = Derivation::read(Path::new(drv)).await?;
+    let mut needed = derivation.input_srcs;
+    let inputs = derivation
+        .input_drvs
+        .iter()
+        .map(|(drv, wanted)| async move {
+            Ok::<_, color_eyre::Report>((Derivation::read(Path::new(drv)).await?, wanted))
+        });
+    for (input, wanted) in try_join_all(inputs).await? {
+        for name in wanted.names() {
+            match input.outputs.get(name) {
+                Some(output) if !output.path.is_empty() && wanted.dynamic.is_empty() => {
+                    needed.insert(output.path.clone());
+                }
+                Some(_) | None => return Ok(false),
+            }
+        }
+    }
+    Ok(daemon::missing_paths(needed).await?.is_empty())
 }
 
 fn was_killed(line: &str) -> bool {

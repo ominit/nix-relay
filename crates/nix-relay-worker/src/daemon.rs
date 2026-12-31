@@ -1,9 +1,18 @@
-use std::{collections::BTreeSet, process::Stdio};
+use std::{
+    collections::BTreeSet,
+    io,
+    process::Stdio,
+    sync::{Mutex, MutexGuard, PoisonError},
+};
 
 use color_eyre::eyre::{Result, WrapErr, bail, ensure};
 use nix_relay_protocol::{Realised, StorePath};
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader},
+    net::{
+        UnixStream,
+        unix::{OwnedReadHalf, OwnedWriteHalf},
+    },
     process::{Child, ChildStdin, ChildStdout},
 };
 
@@ -11,12 +20,14 @@ use nix_relay_store::drv::Resolved;
 
 use crate::nix;
 
+const SOCKET: &str = "/nix/var/nix/daemon-socket/socket";
 const CLIENT_MAGIC: u64 = 0x6e69_7863;
 const DAEMON_MAGIC: u64 = 0x6478_696f;
 const PROTOCOL: u64 = (1 << 8) | 38;
 const REALISATION_WITH_PATH: &str = "realisation-with-path-not-hash";
 
 const ADD_TO_STORE: u64 = 7;
+const QUERY_PATH_INFO: u64 = 26;
 const QUERY_VALID_PATHS: u64 = 31;
 const ADD_MULTIPLE_TO_STORE: u64 = 44;
 const REGISTER_DRV_OUTPUT: u64 = 42;
@@ -30,9 +41,14 @@ const LOG_STOP_ACTIVITY: u64 = 0x5354_4f50;
 const LOG_RESULT: u64 = 0x5253_4c54;
 
 const MAX_STRING: u64 = 64 * 1024 * 1024;
+const MOST_IDLE: usize = 8;
+
+type Connection = Daemon<BufReader<OwnedReadHalf>, OwnedWriteHalf>;
+
+static IDLE: Mutex<Vec<Connection>> = Mutex::new(Vec::new());
 
 pub async fn add_derivation(resolved: &Resolved) -> Result<()> {
-    let mut daemon = Daemon::connect().await?;
+    let mut daemon = Daemon::open().await?;
     let mut request = Request::new(ADD_TO_STORE);
     request.string(resolved.name.as_bytes());
     request.string(b"text:sha256");
@@ -70,23 +86,34 @@ pub async fn register_realisations(realised: &[Realised]) -> Result<()> {
 }
 
 pub async fn forget_collected(drv: &str, outputs: &[String]) -> Result<()> {
-    let mut daemon = Daemon::connect().await?;
+    let mut daemon = Daemon::reuse().await?;
     for output in outputs {
         daemon.forget_collected(drv, output).await;
     }
+    daemon.keep();
     Ok(())
 }
 
-pub async fn missing_paths(mut paths: BTreeSet<StorePath>) -> Result<BTreeSet<StorePath>> {
-    let mut daemon = Daemon::connect().await?;
-    let mut request = Request::new(QUERY_VALID_PATHS);
-    request.strings(&paths);
-    request.number(0);
-    daemon.send(request).await?;
-    for _ in 0..daemon.number().await? {
-        paths.remove(&daemon.string().await?);
+pub async fn missing_paths(paths: BTreeSet<StorePath>) -> Result<BTreeSet<StorePath>> {
+    if paths.is_empty() {
+        return Ok(paths);
     }
-    Ok(paths)
+    let mut daemon = Daemon::reuse().await?;
+    let missing = daemon.missing(paths).await?;
+    daemon.keep();
+    Ok(missing)
+}
+
+pub async fn nar_size(
+    paths: impl IntoIterator<Item = &StorePath, IntoIter: Send> + Send,
+) -> Result<u64> {
+    let mut daemon = Daemon::reuse().await?;
+    let mut total = 0_u64;
+    for path in paths {
+        total = total.saturating_add(daemon.nar_size(path).await?);
+    }
+    daemon.keep();
+    Ok(total)
 }
 
 pub struct Import(Daemon<BufReader<ChildStdout>, ChildStdin>);
@@ -114,6 +141,10 @@ impl Import {
         self.0.stdin.flush().await?;
         self.0.finish_logs().await
     }
+}
+
+fn idle() -> MutexGuard<'static, Vec<Connection>> {
+    IDLE.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 struct Request(Vec<u8>);
@@ -149,6 +180,43 @@ impl Request {
     }
 }
 
+impl Daemon<BufReader<OwnedReadHalf>, OwnedWriteHalf> {
+    async fn open() -> Result<Self> {
+        let (stdout, stdin) = UnixStream::connect(SOCKET)
+            .await
+            .wrap_err("connecting to the Nix daemon")?
+            .into_split();
+        Self::greet(None, BufReader::new(stdout), stdin).await
+    }
+
+    async fn reuse() -> Result<Self> {
+        loop {
+            let last = idle().pop();
+            match last {
+                Some(daemon) if daemon.is_open() => return Ok(daemon),
+                Some(_) => {}
+                None => return Self::open().await,
+            }
+        }
+    }
+
+    fn keep(self) {
+        let mut idle = idle();
+        if idle.len() < MOST_IDLE {
+            idle.push(self);
+        }
+    }
+
+    fn is_open(&self) -> bool {
+        self.stdout.buffer().is_empty()
+            && self
+                .stdout
+                .get_ref()
+                .try_read(&mut [0])
+                .is_err_and(|error| error.kind() == io::ErrorKind::WouldBlock)
+    }
+}
+
 struct Daemon<R, W> {
     _child: Option<Child>,
     stdin: W,
@@ -167,18 +235,25 @@ impl Daemon<BufReader<ChildStdout>, ChildStdin> {
         let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
             bail!("nix daemon --stdio has no pipes");
         };
-        let mut daemon = Self {
-            _child: Some(child),
-            stdin,
-            stdout: BufReader::new(stdout),
-            realisation_with_path: false,
-        };
-        daemon.handshake().await.wrap_err("talking to nix daemon")?;
-        Ok(daemon)
+        Self::greet(Some(child), BufReader::new(stdout), stdin).await
     }
 }
 
 impl<R: AsyncRead + Unpin + Send, W: AsyncWrite + Unpin + Send> Daemon<R, W> {
+    async fn greet(child: Option<Child>, stdout: R, stdin: W) -> Result<Self> {
+        let mut daemon = Self {
+            _child: child,
+            stdin,
+            stdout,
+            realisation_with_path: false,
+        };
+        daemon
+            .handshake()
+            .await
+            .wrap_err("talking to the Nix daemon")?;
+        Ok(daemon)
+    }
+
     async fn handshake(&mut self) -> Result<()> {
         let mut hello = Request::new(CLIENT_MAGIC);
         hello.number(PROTOCOL);
@@ -213,10 +288,7 @@ impl<R: AsyncRead + Unpin + Send, W: AsyncWrite + Unpin + Send> Daemon<R, W> {
             let Some(path) = self.realisation(drv, output).await? else {
                 return Ok(());
             };
-            if nix::invalid_paths(std::slice::from_ref(&path))
-                .await?
-                .is_empty()
-            {
+            if self.missing(BTreeSet::from([path])).await?.is_empty() {
                 return Ok(());
             }
             let mut command = nix::command("nix");
@@ -228,6 +300,39 @@ impl<R: AsyncRead + Unpin + Send, W: AsyncWrite + Unpin + Send> Daemon<R, W> {
         if let Err(error) = forgotten {
             tracing::warn!(%drv, output, "forgetting a collected output failed: {error:#}");
         }
+    }
+
+    async fn missing(&mut self, mut paths: BTreeSet<StorePath>) -> Result<BTreeSet<StorePath>> {
+        let mut request = Request::new(QUERY_VALID_PATHS);
+        request.strings(&paths);
+        request.number(0);
+        self.send(request).await?;
+        for _ in 0..self.number().await? {
+            paths.remove(&self.string().await?);
+        }
+        Ok(paths)
+    }
+
+    async fn nar_size(&mut self, path: &str) -> Result<u64> {
+        let mut request = Request::new(QUERY_PATH_INFO);
+        request.string(path.as_bytes());
+        self.send(request).await?;
+        ensure!(self.number().await? != 0, "{path} is not in the store");
+        let (_deriver, _hash) = (self.string().await?, self.string().await?);
+        self.skip_strings().await?;
+        let _registered = self.number().await?;
+        let size = self.number().await?;
+        let _ultimate = self.number().await?;
+        self.skip_strings().await?;
+        let _content_address = self.string().await?;
+        Ok(size)
+    }
+
+    async fn skip_strings(&mut self) -> Result<()> {
+        for _ in 0..self.number().await? {
+            self.string().await?;
+        }
+        Ok(())
     }
 
     async fn realisation(&mut self, drv: &str, output: &str) -> Result<Option<String>> {
@@ -242,9 +347,7 @@ impl<R: AsyncRead + Unpin + Send, W: AsyncWrite + Unpin + Send> Daemon<R, W> {
             return Ok(None);
         }
         let path = self.string().await?;
-        for _ in 0..self.number().await? {
-            self.string().await?;
-        }
+        self.skip_strings().await?;
         Ok(Some(path))
     }
 

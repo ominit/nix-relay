@@ -127,17 +127,6 @@ pub async fn config(name: &str) -> Result<String> {
     Ok(output(command).await?.trim().to_owned())
 }
 
-pub async fn invalid_paths(paths: &[String]) -> Result<Vec<String>> {
-    if paths.is_empty() {
-        return Ok(Vec::new());
-    }
-    let mut command = self::command("nix-store");
-    command
-        .args(["--check-validity", "--print-invalid"])
-        .args(paths);
-    Ok(output(command).await?.lines().map(str::to_owned).collect())
-}
-
 fn describe(command: &Command) -> String {
     let command = command.as_std();
     let mut description = command.get_program().to_string_lossy().into_owned();

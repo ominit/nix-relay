@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     process::Stdio,
     sync::{
         Arc, Mutex,
@@ -137,13 +137,11 @@ impl Context {
     }
 
     pub async fn have(&self, paths: Vec<String>) -> Vec<String> {
-        match nix::invalid_paths(&paths).await {
-            Ok(invalid) => {
-                let invalid: HashSet<String> = invalid.into_iter().collect();
-                paths
-                    .into_iter()
-                    .filter(|path| !invalid.contains(path))
-                    .collect()
+        let mut paths: BTreeSet<StorePath> = paths.into_iter().collect();
+        match daemon::missing_paths(paths.clone()).await {
+            Ok(missing) => {
+                paths.retain(|path| !missing.contains(path));
+                paths.into_iter().collect()
             }
             Err(error) => {
                 tracing::warn!(%error, "checking which paths this store has failed");
@@ -210,12 +208,12 @@ impl Context {
         data: mpsc::Receiver<Vec<u8>>,
     ) -> Option<String> {
         let result = async {
-            let missing = nix::invalid_paths(paths).await?;
+            let missing = daemon::missing_paths(paths.iter().cloned().collect()).await?;
             let any = !missing.is_empty();
             self.out
                 .send(WorkerMessage::Missing {
                     upload,
-                    paths: missing,
+                    paths: missing.into_iter().collect(),
                 })
                 .await?;
             if any {

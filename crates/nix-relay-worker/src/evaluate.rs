@@ -65,12 +65,12 @@ impl Context {
             sources,
         } = request;
         self.roots.protect(&Roots::build_key(build), &sources);
-        let missing = nix::invalid_paths(&sources).await?;
+        let missing = daemon::missing_paths(sources.iter().cloned().collect()).await?;
         if !missing.is_empty() {
             self.out
                 .send(WorkerMessage::Upload {
                     build,
-                    paths: missing,
+                    paths: missing.into_iter().collect(),
                 })
                 .await?;
             self.import(upload).await?;
@@ -211,7 +211,7 @@ impl Context {
             })
             .collect::<Result<Vec<_>>>()?;
         self.roots.protect(&Roots::build_key(build), &paths);
-        let missing = nix::invalid_paths(&paths).await?;
+        let missing = daemon::missing_paths(paths.iter().cloned().collect()).await?;
         if !missing.is_empty() {
             let missing: Vec<&str> = missing.iter().map(String::as_str).collect();
             nix::output(nix::substitute(self.extra_cache(), &missing))
