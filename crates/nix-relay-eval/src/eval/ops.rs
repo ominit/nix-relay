@@ -14,7 +14,7 @@ enum Sum {
     Start,
     Int(i64),
     Float(f64),
-    Text { path: bool },
+    Text { path: bool, copy: bool },
 }
 
 impl<'a> Eval<'a> {
@@ -67,7 +67,10 @@ impl<'a> Eval<'a> {
         env: &'a Env<'a>,
     ) -> Result<Value<'a>> {
         let mut sum = if force_string {
-            Sum::Text { path: false }
+            Sum::Text {
+                path: false,
+                copy: true,
+            }
         } else {
             Sum::Start
         };
@@ -86,14 +89,23 @@ impl<'a> Eval<'a> {
                         sum = Sum::Float(float);
                         continue;
                     }
-                    Value::Path(_) => Sum::Text { path: true },
+                    Value::Path(_) => Sum::Text {
+                        path: true,
+                        copy: false,
+                    },
+                    Value::Str(_) => Sum::Text {
+                        path: false,
+                        copy: true,
+                    },
                     Value::Null
                     | Value::Bool(_)
-                    | Value::Str(_)
                     | Value::Attrs(_)
                     | Value::List(_)
                     | Value::Lambda(_)
-                    | Value::Prim(_) => Sum::Text { path: false },
+                    | Value::Prim(_) => Sum::Text {
+                        path: false,
+                        copy: false,
+                    },
                 };
             }
             sum = match (sum, value) {
@@ -124,10 +136,10 @@ impl<'a> Eval<'a> {
                         format!("cannot add {} to a float", value.describe()),
                     ));
                 }
-                (Sum::Text { path }, value) => {
+                (Sum::Text { copy, .. }, value) => {
                     let how = Coerce {
                         more: false,
-                        copy_paths: !path,
+                        copy_paths: copy,
                         keep_slash: first,
                     };
                     let part = self.coerce(
@@ -146,7 +158,7 @@ impl<'a> Eval<'a> {
         Ok(match sum {
             Sum::Int(int) => Value::Int(int),
             Sum::Float(float) => Value::Float(float),
-            Sum::Text { path: true } => {
+            Sum::Text { path: true, .. } => {
                 if !contexts.is_empty() {
                     return Err(Error::eval(
                         pos,
@@ -155,9 +167,12 @@ impl<'a> Eval<'a> {
                 }
                 self.alloc_path(&path::canonical(&text))
             }
-            Sum::Text { path: false } | Sum::Start => {
+            Sum::Text { path: false, .. } | Sum::Start => {
                 self.wrap_str(text.into_bump_slice(), self.alloc_contexts(contexts))
             }
         })
     }
 }
+
+#[cfg(test)]
+mod tests;
