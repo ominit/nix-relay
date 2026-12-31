@@ -1,4 +1,6 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
+
+use rustc_hash::{FxBuildHasher, FxHashSet};
 
 use super::{Args, prims};
 use crate::{
@@ -152,7 +154,7 @@ fn list_to_attrs<'a>(args: &Args<'_, 'a>) -> Result<Value<'a>> {
         0,
         "while evaluating the argument passed to builtins.listToAttrs",
     )?;
-    let mut seen = HashSet::with_capacity(list.len());
+    let mut seen = FxHashSet::with_capacity_and_hasher(list.len(), FxBuildHasher);
     let mut attrs = Vec::with_capacity(list.len());
     for item in list {
         let item = eval.force_at(*item, args.pos)?;
@@ -210,7 +212,7 @@ fn remove_attrs<'a>(args: &Args<'_, 'a>) -> Result<Value<'a>> {
         0,
         "while evaluating the first argument passed to builtins.removeAttrs",
     )?;
-    let mut removed = HashSet::new();
+    let mut removed = FxHashSet::default();
     for name in args.list(
         1,
         "while evaluating the second argument passed to builtins.removeAttrs",

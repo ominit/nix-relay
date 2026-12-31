@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use rustc_hash::FxHashMap;
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct ByteSet {
@@ -191,7 +191,7 @@ enum Mark {
 #[derive(Default)]
 struct Memo {
     dense: Vec<Mark>,
-    sparse: HashMap<usize, Mark>,
+    sparse: FxHashMap<usize, Mark>,
 }
 
 impl Memo {

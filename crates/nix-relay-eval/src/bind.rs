@@ -1,6 +1,5 @@
-use std::collections::HashMap;
-
 use bumpalo::Bump;
+use rustc_hash::FxHashMap;
 
 use crate::{
     error::{Error, Result},
@@ -11,7 +10,7 @@ use crate::{
     value::{Str, Text, Value},
 };
 
-pub type Globals<'a> = HashMap<Symbol, Value<'a>>;
+pub type Globals<'a> = FxHashMap<Symbol, Value<'a>>;
 
 pub struct Binder<'a, 'b> {
     pub arena: &'a Bump,
@@ -22,7 +21,7 @@ pub struct Binder<'a, 'b> {
 }
 
 enum Level {
-    Names(HashMap<Symbol, usize>),
+    Names(FxHashMap<Symbol, usize>),
     With,
     From,
 }
@@ -351,7 +350,7 @@ impl<'a, 'b> Binder<'a, 'b> {
     }
 }
 
-fn numbered(names: impl IntoIterator<Item = Symbol>) -> HashMap<Symbol, usize> {
+fn numbered(names: impl IntoIterator<Item = Symbol>) -> FxHashMap<Symbol, usize> {
     names
         .into_iter()
         .enumerate()

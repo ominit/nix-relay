@@ -82,7 +82,7 @@ fn is_uri(c: u8) -> bool {
     c.is_ascii_alphanumeric() || b"%/?:@&=+$,-_.!~*'".contains(&c)
 }
 
-fn run(text: &[u8], accept: fn(u8) -> bool) -> usize {
+fn run(text: &[u8], accept: impl Fn(u8) -> bool) -> usize {
     text.iter().position(|c| !accept(*c)).unwrap_or(text.len())
 }
 
@@ -201,6 +201,9 @@ fn block_comment_len(text: &[u8]) -> Option<usize> {
 }
 
 fn unescape(text: &[u8]) -> Vec<u8> {
+    if !text.iter().any(|c| matches!(c, b'\\' | b'\r')) {
+        return text.to_vec();
+    }
     let mut out = Vec::with_capacity(text.len());
     let mut bytes = text.iter().copied().peekable();
     while let Some(c) = bytes.next() {
@@ -297,6 +300,12 @@ impl<'t> Lexer<'t> {
             return Ok((pos, Token::Eof));
         };
 
+        if is_id_start(first) {
+            let len = run(text, is_id);
+            if !matches!(text.get(len), Some(b'.' | b'+' | b'/' | b':')) {
+                return Ok((pos, keyword(self.take(len))));
+            }
+        }
         if is_path(first) || matches!(first, b'/' | b'~' | b'<') {
             if starts_interpolated_path(text) {
                 self.modes.push(Mode::PathStart);
@@ -427,7 +436,7 @@ impl<'t> Lexer<'t> {
                 [b'$', b'"', ..] => 1,
                 [b'$', b'{' | b'\\', ..] | [b'"' | b'$' | b'\\'] | [b'"', ..] | [] => break,
                 [b'$' | b'\\', _, ..] => 2,
-                [_, ..] => 1,
+                rest => run(rest, |c| !matches!(c, b'$' | b'"' | b'\\')),
             };
         }
         if len > 0 {
@@ -463,7 +472,7 @@ impl<'t> Lexer<'t> {
             len += match after(text, len) {
                 [b'$', b'{' | b'\'', ..] | [b'\'', b'\'' | b'$', ..] | [b'$' | b'\''] | [] => break,
                 [b'$' | b'\'', _, ..] => 2,
-                [_, ..] => 1,
+                rest => run(rest, |c| !matches!(c, b'$' | b'\'')),
             };
         }
         if len > 0 {

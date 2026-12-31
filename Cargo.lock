@@ -1153,6 +1153,7 @@ dependencies = [
  "bumpalo",
  "color-eyre",
  "nix-relay-store",
+ "rustc-hash",
  "serde_json",
  "tempfile",
  "toml",

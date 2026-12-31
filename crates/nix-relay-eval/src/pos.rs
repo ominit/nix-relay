@@ -1,5 +1,7 @@
 use std::{cell::RefCell, fmt};
 
+use rustc_hash::FxHashMap;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
 pub struct Pos(u32);
 
@@ -40,6 +42,7 @@ pub struct Location<'a> {
 #[derive(Default)]
 pub struct Sources<'a> {
     sources: RefCell<Vec<Source<'a>>>,
+    lines: RefCell<FxHashMap<usize, Vec<usize>>>,
 }
 
 impl<'a> Sources<'a> {
@@ -60,29 +63,38 @@ impl<'a> Sources<'a> {
         }
         let sources = self.sources.borrow();
         let index = sources.partition_point(|source| source.base <= pos.0);
-        let source = sources.get(index.checked_sub(1)?)?;
+        let index = index.checked_sub(1)?;
+        let source = sources.get(index)?;
         let offset = usize::try_from(pos.0.checked_sub(source.base)?).ok()?;
-        let before = source.text.get(..offset.min(source.text.len()))?;
-        let mut line = 1;
-        let mut line_start = 0;
-        let mut bytes = before.iter().enumerate().peekable();
-        while let Some((index, byte)) = bytes.next() {
-            let ends_line = match byte {
-                b'\n' => true,
-                b'\r' => bytes.peek().is_none_or(|(_, next)| **next != b'\n'),
-                _ => false,
-            };
-            if ends_line {
-                line += 1;
-                line_start = index + 1;
-            }
-        }
+        let offset = offset.min(source.text.len());
+        let mut lines = self.lines.borrow_mut();
+        let starts = lines
+            .entry(index)
+            .or_insert_with(|| line_starts(source.text));
+        let line = starts.partition_point(|start| *start <= offset);
+        let start = starts.get(line.checked_sub(1)?)?;
         Some(Location {
             origin: source.origin,
             line,
-            column: before.len() - line_start + 1,
+            column: offset - start + 1,
         })
     }
+}
+
+fn line_starts(text: &[u8]) -> Vec<usize> {
+    let mut starts = vec![0];
+    let mut bytes = text.iter().enumerate().peekable();
+    while let Some((index, byte)) = bytes.next() {
+        let ends_line = match byte {
+            b'\n' => true,
+            b'\r' => bytes.peek().is_none_or(|(_, next)| **next != b'\n'),
+            _ => false,
+        };
+        if ends_line {
+            starts.push(index + 1);
+        }
+    }
+    starts
 }
 
 impl fmt::Display for Location<'_> {

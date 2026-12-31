@@ -23,7 +23,7 @@ fn realised(drv: &str, output: &str, path: &str) -> Realised {
 
 #[test]
 fn a_dependent_of_a_content_addressed_output_resolves_like_nix_does_it() {
-    let drv = aterm::parse(TOP_ATERM.as_bytes()).unwrap();
+    let drv = Derivation::parse(TOP_ATERM.as_bytes()).unwrap();
     assert!(drv.needs_resolution());
     let resolved = drv.resolve(TOP, &[realised(DEP, "dev", DEP_DEV)]).unwrap();
     assert_eq!(String::from_utf8(resolved.contents).unwrap(), TOP_RESOLVED);
@@ -43,7 +43,7 @@ fn a_dependent_of_a_content_addressed_output_resolves_like_nix_does_it() {
 
 #[test]
 fn a_dependent_of_a_dynamic_output_resolves_like_nix_does_it() {
-    let drv = aterm::parse(USER_ATERM.as_bytes()).unwrap();
+    let drv = Derivation::parse(USER_ATERM.as_bytes()).unwrap();
     let resolved = drv
         .resolve(
             USER,
@@ -63,6 +63,6 @@ fn a_dependent_of_a_dynamic_output_resolves_like_nix_does_it() {
 
 #[test]
 fn resolving_needs_every_input() {
-    let drv = aterm::parse(USER_ATERM.as_bytes()).unwrap();
+    let drv = Derivation::parse(USER_ATERM.as_bytes()).unwrap();
     assert!(drv.resolve(USER, &[realised(MAKER, "out", MADE)]).is_err());
 }

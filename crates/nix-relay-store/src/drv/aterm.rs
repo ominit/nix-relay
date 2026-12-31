@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use super::{Derivation, InputOutputs, Output, Result, bail, eyre};
 
 const MAX_NESTING: usize = 32;
@@ -151,6 +153,10 @@ impl Parser<'_> {
         self.expect(b"\"")?;
         let mut bytes = Vec::new();
         loop {
+            let rest = self.input.get(self.pos..).unwrap_or_default();
+            let text = rest.get(..plain(rest)).unwrap_or_default();
+            bytes.extend_from_slice(text);
+            self.pos += text.len();
             let byte = self
                 .peek()
                 .ok_or_else(|| eyre!("unterminated string at byte {}", self.pos))?;
@@ -175,12 +181,13 @@ impl Parser<'_> {
     }
 }
 
-pub fn unparse(drv: &Derivation) -> Vec<u8> {
-    let mut w = if drv.has_dynamic_inputs() {
-        b"DrvWithVersion(\"xp-dyn-drv\",".to_vec()
+pub fn unparse(drv: &Derivation, inputs: &BTreeMap<String, InputOutputs>) -> Vec<u8> {
+    let mut w = Vec::with_capacity(4096);
+    if inputs.values().any(|wanted| !wanted.dynamic.is_empty()) {
+        w.extend_from_slice(b"DrvWithVersion(\"xp-dyn-drv\",");
     } else {
-        b"Derive(".to_vec()
-    };
+        w.extend_from_slice(b"Derive(");
+    }
     list(&mut w, &drv.outputs, |w, (name, output)| {
         tuple(
             w,
@@ -193,7 +200,7 @@ pub fn unparse(drv: &Derivation) -> Vec<u8> {
         );
     });
     w.push(b',');
-    list(&mut w, &drv.input_drvs, input);
+    list(&mut w, inputs, input);
     w.push(b',');
     list(&mut w, &drv.input_srcs, |w, src| string(w, src.as_bytes()));
     w.push(b',');
@@ -253,16 +260,48 @@ fn tuple(w: &mut Vec<u8>, fields: &[&[u8]]) {
     w.push(b')');
 }
 
+fn plain(text: &[u8]) -> usize {
+    const BLOCK: usize = 32;
+    let special = |byte: &u8| {
+        u8::from(*byte == b'"')
+            | u8::from(*byte == b'\\')
+            | u8::from(*byte == b'\n')
+            | u8::from(*byte == b'\r')
+            | u8::from(*byte == b'\t')
+    };
+    let (blocks, _) = text.as_chunks::<BLOCK>();
+    let clean = blocks
+        .iter()
+        .take_while(|block| block.iter().fold(0, |found, byte| found | special(byte)) == 0)
+        .count()
+        * BLOCK;
+    let rest = text.get(clean..).unwrap_or_default();
+    clean
+        + rest
+            .iter()
+            .position(|byte| special(byte) != 0)
+            .unwrap_or(rest.len())
+}
+
 fn string(w: &mut Vec<u8>, value: &[u8]) {
     w.push(b'"');
-    for &byte in value {
-        match byte {
-            b'"' | b'\\' => w.extend_from_slice(&[b'\\', byte]),
-            b'\n' => w.extend_from_slice(b"\\n"),
-            b'\r' => w.extend_from_slice(b"\\r"),
-            b'\t' => w.extend_from_slice(b"\\t"),
-            other => w.push(other),
-        }
+    let mut rest = value;
+    loop {
+        let (text, special) = rest.split_at_checked(plain(rest)).unwrap_or_default();
+        w.extend_from_slice(text);
+        let Some((byte, after)) = special.split_first() else {
+            break;
+        };
+        w.extend_from_slice(&[
+            b'\\',
+            match byte {
+                b'\n' => b'n',
+                b'\r' => b'r',
+                b'\t' => b't',
+                other => *other,
+            },
+        ]);
+        rest = after;
     }
     w.push(b'"');
 }

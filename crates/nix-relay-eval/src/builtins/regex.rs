@@ -1,4 +1,6 @@
-use std::{cell::RefCell, collections::HashMap, rc::Rc};
+use std::{cell::RefCell, rc::Rc};
+
+use rustc_hash::FxHashMap;
 
 use self::engine::{Matcher, Program};
 use super::{Args, prims};
@@ -19,7 +21,7 @@ prims! {
 
 #[derive(Default)]
 pub(crate) struct Patterns<'a> {
-    entries: RefCell<HashMap<&'a [u8], Rc<Program>>>,
+    entries: RefCell<FxHashMap<&'a [u8], Rc<Program>>>,
 }
 
 impl<'a> Patterns<'a> {

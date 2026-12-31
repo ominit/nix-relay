@@ -1,6 +1,6 @@
 use std::{
     cell::RefCell,
-    collections::{BTreeSet, HashMap},
+    collections::BTreeSet,
     fs,
     path::PathBuf,
     process::Command,
@@ -12,6 +12,7 @@ use nix_relay_store::{
     drv::{Derivation, output_placeholder},
     hash::{Algorithm, Digest},
 };
+use rustc_hash::FxHashMap;
 
 use crate::{
     error::{Error, Result},
@@ -49,12 +50,13 @@ pub type Realise<'a> = dyn Fn(&Eval<'a>, &[Context<'a>], Pos) -> Result<Vec<Vec<
 
 #[derive(Default)]
 pub struct Store<'a> {
-    items: RefCell<HashMap<&'a [u8], Rc<Item<'a>>>>,
+    items: RefCell<FxHashMap<&'a [u8], Rc<Item<'a>>>>,
     order: RefCell<Vec<Rc<Item<'a>>>>,
-    copies: RefCell<HashMap<copy::Key, Rc<Item<'a>>>>,
-    external_refs: RefCell<HashMap<Vec<u8>, BTreeSet<String>>>,
+    copies: RefCell<FxHashMap<copy::Key, Rc<Item<'a>>>>,
+    external_refs: RefCell<FxHashMap<Vec<u8>, BTreeSet<String>>>,
     realise: Option<Box<Realise<'a>>>,
-    realised: RefCell<HashMap<Context<'a>, Vec<u8>>>,
+    realised: RefCell<FxHashMap<Context<'a>, Vec<u8>>>,
+    kinds: RefCell<FxHashMap<Vec<u8>, &'static [u8]>>,
 }
 
 impl<'a> Store<'a> {

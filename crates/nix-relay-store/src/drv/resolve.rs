@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use nix_relay_protocol::Realised;
 
-use super::{Derivation, InputOutputs, Result, STORE, aterm, bail, eyre};
+use super::{Derivation, InputOutputs, Result, STORE, bail, eyre};
 
 use crate::{
     content::{Method, fixed_output_path},
@@ -55,7 +55,7 @@ impl Derivation {
 
         let name = drv_name(drv_path)?;
         resolved.fill_in_outputs(name);
-        let contents = aterm::unparse(&resolved);
+        let contents = resolved.contents();
         let file_name = format!("{name}.drv");
         Ok(Resolved {
             path: fixed_output_path(
@@ -87,7 +87,7 @@ impl Derivation {
                 value.clear();
             }
         }
-        let hash = sha256(aterm::unparse(self));
+        let hash = sha256(self.contents());
         for output in deferred {
             let path = store_path(
                 &format!("output:{output}"),

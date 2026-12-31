@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use rustc_hash::FxHashSet;
 
 use super::{Args, prims};
 use crate::{
@@ -34,7 +34,7 @@ impl<'a> Eval<'a> {
             eval: self,
             out: b"<?xml version='1.0' encoding='utf-8'?>\n".to_vec(),
             depth: 0,
-            seen: HashSet::new(),
+            seen: FxHashSet::default(),
             contexts,
             location,
         };
@@ -49,7 +49,7 @@ struct Xml<'e, 'a> {
     eval: &'e Eval<'a>,
     out: Vec<u8>,
     depth: usize,
-    seen: HashSet<&'a [u8]>,
+    seen: FxHashSet<&'a [u8]>,
     contexts: &'e mut Contexts<'a>,
     location: bool,
 }

@@ -1,9 +1,7 @@
-use std::{
-    cell::{Cell, RefCell},
-    collections::{HashMap, HashSet},
-};
+use std::cell::{Cell, RefCell};
 
 use bumpalo::Bump;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{
     attrs::{Attr, Attrs},
@@ -54,7 +52,7 @@ pub struct Eval<'a> {
     pub derivations: Derivations<'a>,
     pub(crate) regexes: builtins::regex::Patterns<'a>,
     globals: Globals<'a>,
-    files: RefCell<HashMap<Vec<u8>, Slot<'a>>>,
+    files: RefCell<FxHashMap<Vec<u8>, Slot<'a>>>,
     depth: Cell<usize>,
     calls: Cell<usize>,
 }
@@ -72,7 +70,7 @@ impl<'a> Eval<'a> {
             store,
             derivations: Derivations::default(),
             regexes: builtins::regex::Patterns::default(),
-            globals: Globals::new(),
+            globals: Globals::default(),
             files: RefCell::default(),
             depth: Cell::new(0),
             calls: Cell::new(0),
@@ -204,7 +202,7 @@ impl<'a> Eval<'a> {
     }
 
     pub fn force_deep(&self, slot: Slot<'a>, pos: Pos) -> Result<()> {
-        let mut seen = HashSet::new();
+        let mut seen = FxHashSet::default();
         let mut pending = vec![slot];
         while let Some(slot) = pending.pop() {
             let value = self.force_at(slot, pos)?;

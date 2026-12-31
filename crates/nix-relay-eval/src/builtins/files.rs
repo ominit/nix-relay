@@ -1,12 +1,10 @@
-use std::{
-    collections::{BTreeSet, HashMap},
-    os::unix::ffi::OsStrExt,
-};
+use std::{collections::BTreeSet, os::unix::ffi::OsStrExt};
 
 use nix_relay_store::{
     content::store_hash,
     hash::{Algorithm, Digest, NIX32},
 };
+use rustc_hash::FxHashMap;
 
 use super::{Args, prims};
 use crate::{
@@ -177,7 +175,7 @@ fn read_file<'a>(args: &Args<'_, 'a>) -> Result<Value<'a>> {
             .peekable();
         if candidates.peek().is_some() {
             let refs = eval.store.references(&resolved);
-            let mut by_hash: HashMap<_, _> = refs
+            let mut by_hash: FxHashMap<_, _> = refs
                 .iter()
                 .filter_map(|path| Some((store_hash(path.as_bytes())?, path)))
                 .collect();

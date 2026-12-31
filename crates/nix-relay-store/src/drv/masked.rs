@@ -17,7 +17,10 @@ impl Derivation {
             .all(|output| !output.hash.is_empty() && output.hash != "impure")
     }
 
-    fn mask_inputs(&self, input: &mut impl FnMut(&str) -> Result<Masked>) -> Result<Option<Self>> {
+    fn mask_inputs(
+        &self,
+        input: &mut impl FnMut(&str) -> Result<Masked>,
+    ) -> Result<Option<BTreeMap<String, InputOutputs>>> {
         let mut inputs: BTreeMap<String, InputOutputs> = BTreeMap::new();
         for (drv, wanted) in &self.input_drvs {
             if !wanted.dynamic.is_empty() {
@@ -44,10 +47,7 @@ impl Derivation {
                 }
             }
         }
-        Ok(Some(Self {
-            input_drvs: inputs,
-            ..self.clone()
-        }))
+        Ok(Some(inputs))
     }
 
     pub fn masked(&self, mut input: impl FnMut(&str) -> Result<Masked>) -> Result<Masked> {
@@ -69,7 +69,7 @@ impl Derivation {
             return Ok(Masked::Unknown);
         }
         Ok(match self.mask_inputs(&mut input)? {
-            Some(masked) => Masked::Derivation(hex(&sha256(aterm::unparse(&masked)))),
+            Some(inputs) => Masked::Derivation(hex(&sha256(aterm::unparse(self, &inputs)))),
             None => Masked::Unknown,
         })
     }
@@ -79,10 +79,10 @@ impl Derivation {
         name: &str,
         mut input: impl FnMut(&str) -> Result<Masked>,
     ) -> Result<()> {
-        let Some(masked) = self.mask_inputs(&mut input)? else {
+        let Some(inputs) = self.mask_inputs(&mut input)? else {
             return Ok(());
         };
-        let hash = sha256(aterm::unparse(&masked));
+        let hash = sha256(aterm::unparse(self, &inputs));
         for (output, value) in &mut self.outputs {
             let path = store_path(
                 &format!("output:{output}"),
@@ -97,7 +97,7 @@ impl Derivation {
     }
 
     pub fn contents(&self) -> Vec<u8> {
-        aterm::unparse(self)
+        aterm::unparse(self, &self.input_drvs)
     }
 }
 

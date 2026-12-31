@@ -59,7 +59,7 @@ fn unescapes_strings() {
         drv.env("script"),
         Some(b"line \"one\"\nline\ttwo \\ end".as_slice())
     );
-    assert_eq!(aterm::unparse(&drv), input.as_bytes());
+    assert_eq!(drv.contents(), input.as_bytes());
 }
 
 #[test]

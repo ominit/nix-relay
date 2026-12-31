@@ -108,8 +108,21 @@ impl<'a> Store<'a> {
         }
         let mut file = path::canonical(file);
         'resolve: for _ in 0..1024 {
-            let mut current = PathBuf::from("/");
-            let mut parts = os(&file).components();
+            if let Some(kind) = self.kinds.borrow().get(&file).copied() {
+                return Ok(Node {
+                    source: self.locate(&file)?,
+                    path: file,
+                    kind,
+                });
+            }
+            let (parent, name) = path::split(&file);
+            let (mut current, mut parts) = if !name.is_empty()
+                && self.kinds.borrow().get(parent).copied() == Some(b"directory")
+            {
+                (os(parent).to_owned(), os(name).components())
+            } else {
+                (PathBuf::from("/"), os(&file).components())
+            };
             while let Some(part) = parts.next() {
                 match part {
                     Component::ParentDir => {
@@ -152,6 +165,9 @@ impl<'a> Store<'a> {
                         type_name(metadata.file_type())
                     }
                 };
+                if kind != b"symlink" && store_root(prefix).is_some() {
+                    self.kinds.borrow_mut().insert(prefix.to_vec(), kind);
+                }
                 if last {
                     return Ok(Node {
                         path: prefix.to_vec(),

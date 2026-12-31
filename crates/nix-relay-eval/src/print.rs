@@ -1,4 +1,6 @@
-use std::{collections::HashSet, fmt::Write as _};
+use std::fmt::Write as _;
+
+use rustc_hash::FxHashSet;
 
 use crate::{
     error::Result,
@@ -13,7 +15,7 @@ const SHOWN_TEXT: usize = 1024;
 struct Printer<'e, 'a> {
     eval: &'e Eval<'a>,
     out: String,
-    seen: HashSet<*const ()>,
+    seen: FxHashSet<*const ()>,
     force: bool,
     limited: bool,
 }
@@ -39,7 +41,7 @@ impl<'e, 'a> Printer<'e, 'a> {
         Self {
             eval,
             out: String::new(),
-            seen: HashSet::new(),
+            seen: FxHashSet::default(),
             force,
             limited,
         }

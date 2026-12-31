@@ -42,6 +42,11 @@ pub fn join(base: &[u8], path: &[u8]) -> Vec<u8> {
     }
 }
 
+pub fn split(path: &[u8]) -> (&[u8], &[u8]) {
+    let name = path.rsplit(|c| *c == b'/').next().unwrap_or_default();
+    (parent(path), name)
+}
+
 pub fn parent(path: &[u8]) -> &[u8] {
     match path.iter().rposition(|c| *c == b'/') {
         None | Some(0) => b"/",

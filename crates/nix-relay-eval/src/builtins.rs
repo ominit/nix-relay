@@ -93,7 +93,7 @@ pub fn globals<'a>(eval: &Eval<'a>, derivation: Option<Value<'a>>) -> Globals<'a
     );
     self_ref.set(State::Done(builtins));
     entries.push(("builtins", builtins));
-    let mut globals = Globals::new();
+    let mut globals = Globals::default();
     for (name, value) in entries {
         let shown = if GLOBAL.contains(&name) {
             name.to_owned()

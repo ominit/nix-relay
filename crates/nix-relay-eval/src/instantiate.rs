@@ -1,6 +1,6 @@
 use std::{
     cell::RefCell,
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet},
     os::unix::ffi::OsStrExt,
     path::Path,
     rc::Rc,
@@ -11,6 +11,7 @@ use nix_relay_store::{
     drv::{Derivation, InputOutputs, Masked, Output, output_placeholder, placeholder},
     hash::{Algorithm, Digest},
 };
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{
     attrs::{Attr, Attrs},
@@ -23,8 +24,8 @@ use crate::{
 
 #[derive(Default)]
 pub struct Derivations<'a> {
-    created: RefCell<HashMap<&'a [u8], Rc<Derivation>>>,
-    masked: RefCell<HashMap<String, Masked>>,
+    created: RefCell<FxHashMap<&'a [u8], Rc<Derivation>>>,
+    masked: RefCell<FxHashMap<String, Masked>>,
 }
 
 #[derive(Default)]
@@ -319,7 +320,7 @@ impl<'a> Eval<'a> {
     }
 
     fn add_inputs(&self, draft: &mut Draft<'a>, pos: Pos) -> Result<()> {
-        let mut seen = HashSet::new();
+        let mut seen = FxHashSet::default();
         for context in std::mem::take(&mut draft.contexts) {
             if !seen.insert(context) {
                 continue;
@@ -524,7 +525,7 @@ fn input<'d>(
 }
 
 fn set_outputs(draft: &mut Draft<'_>, outputs: Vec<String>, pos: Pos) -> Result<()> {
-    let mut seen = HashSet::new();
+    let mut seen = FxHashSet::default();
     for output in &outputs {
         if !seen.insert(output) {
             return Err(Error::eval(

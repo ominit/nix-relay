@@ -1,6 +1,7 @@
-use std::{cell::RefCell, collections::HashMap};
+use std::cell::RefCell;
 
 use bumpalo::Bump;
+use rustc_hash::FxHashMap;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Symbol(u32);
@@ -13,7 +14,7 @@ pub struct Symbols<'a> {
 #[derive(Default)]
 struct Table<'a> {
     names: Vec<&'a [u8]>,
-    ids: HashMap<&'a [u8], Symbol>,
+    ids: FxHashMap<&'a [u8], Symbol>,
 }
 
 macro_rules! well_known {
