@@ -53,6 +53,7 @@
           services.nix-relay.server = {
             enable = true;
             cacheUrl = "http://cachehost:5000";
+            stateDir = "/persist/nix-relay";
           };
           services.harmonia.cache = {
             enable = true;
@@ -86,7 +87,7 @@
                 cachehost.wait_until_succeeds(f"journalctl _SYSTEMD_INVOCATION_ID={run} | grep -q 'worker joined.*worker={worker}'")
 
         def measured_steps():
-            lines = cachehost.succeed("cat /var/lib/nix-relay/measurements.jsonl").splitlines()
+            lines = cachehost.succeed("cat /persist/nix-relay/measurements.jsonl").splitlines()
             return [record for record in map(json.loads, lines) if record["type"] == "step"]
 
         def seconds(duration):
@@ -303,7 +304,7 @@
             client.succeed("systemd-run --unit endless --working-directory /root/proj -E HOME=/root -E PATH=$PATH sh -c 'nixr build .#endless > /tmp/endless.log 2>&1'")
             client.wait_until_succeeds("grep -q started /tmp/endless.log")
             client.succeed("systemctl stop endless")
-            cachehost.wait_until_succeeds("tail -n 1 /var/lib/nix-relay/measurements.jsonl | grep -q cancelled")
+            cachehost.wait_until_succeeds("tail -n 1 /persist/nix-relay/measurements.jsonl | grep -q cancelled")
             builder.succeed("sleep 3; pgrep -f 'sleep 8642[1]'")
             client.succeed("cd /root/proj && rm -f result && timeout 60 nixr build .#waiting 2>&1")
             builder.wait_until_fails("pgrep -f 'sleep 8642[1]'")
@@ -335,6 +336,8 @@
                 "cd /root/inputs && nixr build 2>&1",
                 "grep -q newer /root/inputs/result",
             )
+            remembered = [worker.succeed("ls -A /var/cache/nix-relay-worker").split() for worker in [cachehost, builder]]
+            assert any(remembered), "the worker that evaluated should have remembered what the input is"
 
         with subtest("a dirty git tree builds the same derivation as a local build"):
             client.succeed(

@@ -9,6 +9,7 @@
     }: let
       cfg = config.services.nix-relay;
       packages = self.packages.${pkgs.stdenv.hostPlatform.system};
+      stateInVarLib = lib.hasPrefix "/var/lib/" cfg.server.stateDir;
       nixrConfig = (pkgs.formats.toml {}).generate "nixr.toml" {inherit (cfg) relay;};
     in {
       options.services.nix-relay = {
@@ -36,6 +37,12 @@
             type = lib.types.str;
             example = "http://cache.example.com:5000";
             description = "HTTP binary cache that serves the cache host's store. Workers and nixr fetch built paths from it.";
+          };
+          stateDir = lib.mkOption {
+            type = lib.types.path;
+            default = "/var/lib/nix-relay";
+            example = "/persist/nix-relay";
+            description = "Directory for the server's build history and measurements. The server learns from them how long steps take, so keep the directory across reboots. It is created if it is missing.";
           };
         };
 
@@ -67,11 +74,27 @@
 
       config = lib.mkMerge [
         (lib.mkIf cfg.server.enable {
+          users.users.nix-relay = {
+            isSystemUser = true;
+            group = "nix-relay";
+          };
+          users.groups.nix-relay = {};
+
+          systemd.tmpfiles.settings.nix-relay = lib.mkIf (!stateInVarLib) {
+            ${cfg.server.stateDir}.d = {
+              user = "nix-relay";
+              group = "nix-relay";
+              mode = "0700";
+            };
+          };
+
           systemd.services.nix-relay-server = {
             description = "nix-relay server";
             wantedBy = ["multi-user.target"];
             wants = ["network-online.target"];
             after = ["network-online.target"];
+            unitConfig.RequiresMountsFor = [cfg.server.stateDir];
+            environment = lib.mkIf (!stateInVarLib) {STATE_DIRECTORY = cfg.server.stateDir;};
             serviceConfig = {
               ExecStart = utils.escapeSystemdExecArgs [
                 (lib.getExe' cfg.server.package "nix-relay-server")
@@ -81,8 +104,9 @@
                 cfg.server.cacheUrl
               ];
               DynamicUser = true;
-              StateDirectory = "nix-relay";
-              CacheDirectory = "nix-relay-worker";
+              User = "nix-relay";
+              StateDirectory = lib.mkIf stateInVarLib (lib.removePrefix "/var/lib/" cfg.server.stateDir);
+              ReadWritePaths = lib.mkIf (!stateInVarLib) [cfg.server.stateDir];
               Restart = "always";
               RestartSec = 5;
             };
@@ -108,6 +132,7 @@
                   cfg.relay
                 ]
                 ++ lib.optional (!cfg.worker.fallback) "--no-fallback");
+              CacheDirectory = "nix-relay-worker";
               Restart = "always";
               RestartSec = 5;
             };
