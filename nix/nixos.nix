@@ -81,10 +81,14 @@
           users.groups.nix-relay = {};
 
           systemd.tmpfiles.settings.nix-relay = lib.mkIf (!stateInVarLib) {
-            ${cfg.server.stateDir}.d = {
-              user = "nix-relay";
-              group = "nix-relay";
-              mode = "0700";
+            ${cfg.server.stateDir} = let
+              owner = {
+                user = "nix-relay";
+                group = "nix-relay";
+              };
+            in {
+              d = owner // {mode = "0700";};
+              Z = owner;
             };
           };
 

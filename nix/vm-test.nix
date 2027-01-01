@@ -278,7 +278,12 @@
 
         with subtest("what earlier builds used is still known after the relay restarts"):
             usage = measured_steps()[-1]["usage"]
-            cachehost.succeed("systemctl restart nix-relay-server")
+            cachehost.succeed(
+                "systemctl stop nix-relay-server",
+                "chown -R 62345:62345 /persist/nix-relay",
+                "systemd-tmpfiles --create",
+                "systemctl start nix-relay-server",
+            )
             wait_for_workers()
             client.succeed("cd /root/proj && echo sixth > nonce && rm -f result && nixr build --background .#busy 2>&1")
             step = measured_steps()[-1]
